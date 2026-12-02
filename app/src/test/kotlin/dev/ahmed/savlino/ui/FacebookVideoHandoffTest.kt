@@ -45,6 +45,7 @@ class FacebookVideoHandoffTest {
     private val pageChecks = mutableListOf<LinkRevision>()
     private var pageFailure: ImageFailure? = null
     private var pageGate: CompletableDeferred<Unit>? = null
+    private var tikTokPageFailure: ImageFailure? = null
 
     @Before fun setUp() {
         val app = RuntimeEnvironment.getApplication()
@@ -56,6 +57,10 @@ class FacebookVideoHandoffTest {
                 pageChecks += source
                 pageGate?.await()
                 return pageFailure
+            }
+            override suspend fun tikTokVideoPageFailure(source: LinkRevision, operationId: String): ImageFailure? {
+                pageChecks += source
+                return tikTokPageFailure
             }
         }
         vm = LinkViewModel(SavedStateHandle(), engine = engine, downloads = coordinator, images = reader,
@@ -69,6 +74,25 @@ class FacebookVideoHandoffTest {
         withTimeout(5000) { while (store.all().isEmpty()) { pump(); Thread.sleep(5) } }
         pump()
         store.all()
+    }
+
+    /** #10: yt-dlp's "no video" on a TikTok video link takes the post page's verdict when it has one. */
+    @Test fun tikTokNoVideoTakesThePageVerdict() {
+        val video = "https://www.tiktok.com/@synthetic/video/900000001"
+        engine.failure = DownloadError.NoVideo
+        for ((page, shown) in listOf(ImageFailure.PRIVATE to DownloadError.LoginRequired,
+                ImageFailure.GONE to DownloadError.Unavailable, null to DownloadError.NoVideo)) {
+            pageChecks.clear()
+            tikTokPageFailure = page
+            check(video)
+            assertEquals(listOf(video), pageChecks.map { it.link.rawUrl })
+            assertEquals(OptionsState.Error(shown), vm.optionsState)
+        }
+        // Any other yt-dlp failure never asks the page.
+        pageChecks.clear()
+        engine.failure = DownloadError.Unavailable
+        check("https://www.tiktok.com/@synthetic/video/900000002")
+        assertTrue(pageChecks.isEmpty())
     }
 
     @Test fun noMediaPageKeepsItsVerdictWhenLegacyCannotFindMedia() {

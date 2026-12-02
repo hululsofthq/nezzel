@@ -53,6 +53,13 @@ class MediaSourceInspector(private val images: PublicImageInspector, private val
         finally { operations.remove(operationId, operation) }
     }
 
+    suspend fun tikTokVideoPageFailure(source: LinkRevision, operationId: String): ImageFailure? {
+        val operation = images.newOperation(source, imageIdentity)
+        operations[operationId] = operation
+        return try { images.tikTokVideoPageFailure(operation) }
+        finally { operations.remove(operationId, operation) }
+    }
+
     fun cancel(operationId: String) {
         operations[operationId]?.let(images::cancel)
         legacy.cancel(operationId)

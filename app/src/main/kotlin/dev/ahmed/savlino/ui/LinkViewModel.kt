@@ -1090,6 +1090,25 @@ class LinkViewModel(
                 if (failure == ImageFailure.PRIVATE)
                     read = LegacyRead(InspectResult.Failure(DownloadError.LoginRequired), read.readGeneration)
             }
+            // TikTok withholds a restricted video's streams from logged-out viewers, which yt-dlp reports as "no video";
+            // the post page says which it is (issue #10).
+            if ((read.result as? InspectResult.Failure)?.error == DownloadError.NoVideo &&
+                TikTokPostIdentity.parse(source.link.rawUrl)?.isPhoto == false &&
+                operationId == id && currentSource()?.matches(origin ?: source) == true) {
+                imageOperation = true
+                val failure = try { images?.tikTokVideoPageFailure(source, id) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                catch (_: LinkageError) { null }
+                catch (_: OutOfMemoryError) { null }
+                if (operationId != id || currentSource()?.matches(origin ?: source) != true) return@launch
+                imageOperation = false
+                when (failure) {
+                    ImageFailure.PRIVATE -> read = LegacyRead(InspectResult.Failure(DownloadError.LoginRequired), read.readGeneration)
+                    ImageFailure.GONE -> read = LegacyRead(InspectResult.Failure(DownloadError.Unavailable), read.readGeneration)
+                    else -> Unit
+                }
+            }
             showLegacy(read, id, source, origin, noMedia, tikTokPhotos, photoFailure, videoPage)
         }
     }

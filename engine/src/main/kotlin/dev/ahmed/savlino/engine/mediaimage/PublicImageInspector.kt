@@ -191,6 +191,26 @@ class PublicImageInspector(private val http: MediaHttpClient, private val decode
     }
 
     /** Failure-only video check: page bytes only, with the same bounded, cookies-free Facebook fetch. */
+    /**
+     * After yt-dlp found no video on a TikTok video link: the post page's own verdict, so a restricted video
+     * (streams withheld from logged-out viewers) says sign-in is needed instead of "no video". Null when the page
+     * has nothing better to say (a readable video, a photo post, or a failed read).
+     */
+    suspend fun tikTokVideoPageFailure(operation: ImageInspectionOperation): ImageFailure? {
+        if (!operation.started.compareAndSet(false, true)) return null
+        try {
+            return withContext(Dispatchers.IO) {
+                terminal(operation)?.let { return@withContext null }
+                val identity = TikTokPostIdentity.parse(operation.source.link.rawUrl)?.takeIf { !it.isPhoto }
+                    ?: return@withContext null
+                val page = TikTokPostInspector(http).read(operation.token, identity)
+                if (terminal(operation) != null) return@withContext null
+                ((page as? TikTokPageResult.Parsed)?.result as? TikTokParseResult.Failure)?.reason
+                    ?.takeIf { it == ImageFailure.PRIVATE || it == ImageFailure.GONE }
+            }
+        } finally { operation.token.close() }
+    }
+
     suspend fun facebookVideoPageFailure(operation: ImageInspectionOperation): ImageFailure? {
         if (!operation.started.compareAndSet(false, true)) return ImageFailure.UNAVAILABLE
         try {

@@ -77,5 +77,6 @@ object ImageRoute {
 interface ImageInspect {
     suspend fun inspect(source: LinkRevision, operationId: String, route: MediaSourceRoute): MediaInspectResult
     suspend fun facebookVideoPageFailure(source: LinkRevision, operationId: String): ImageFailure? = null
+    suspend fun tikTokVideoPageFailure(source: LinkRevision, operationId: String): ImageFailure? = null
     fun cancel(operationId: String)
 }

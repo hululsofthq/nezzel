@@ -59,8 +59,15 @@ class TikTokPostParser {
             val item = detail.path("itemInfo").path("itemStruct")
             if (item.path("id").asText() != postId) return TikTokParseResult.Failure(ImageFailure.SOURCE_REFUSED)
             val post = item.path("imagePost")
-            if (post.isMissingNode || post.isNull) return if (item.path("video").isObject) TikTokParseResult.Video
-                else TikTokParseResult.Failure(ImageFailure.NO_MEDIA)
+            if (post.isMissingNode || post.isNull) {
+                val video = item.path("video")
+                if (!video.isObject) return TikTokParseResult.Failure(ImageFailure.NO_MEDIA)
+                // TikTok withholds a restricted video from logged-out viewers: the item is there, its streams are
+                // not (no play/download address, no bitrates). Signing in is the only way to see it.
+                val streams = video.path("playAddr").asText("").isNotBlank() || video.path("downloadAddr").asText("").isNotBlank() ||
+                    video.path("bitrateInfo").let { it.isArray && it.size() > 0 }
+                return if (streams) TikTokParseResult.Video else TikTokParseResult.Failure(ImageFailure.PRIVATE)
+            }
             val images = post.path("images")
             if (!images.isArray || images.size() == 0) return TikTokParseResult.Failure(ImageFailure.NO_MEDIA)
             val candidates = images.take(MAX_PHOTOS).mapIndexedNotNull { position, image ->

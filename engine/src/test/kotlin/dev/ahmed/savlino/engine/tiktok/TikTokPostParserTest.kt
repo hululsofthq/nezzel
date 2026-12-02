@@ -53,8 +53,13 @@ class TikTokPostParserTest {
         assertEquals(1, parsed.discovery.unavailableCount)
     }
     @Test fun videoWithoutImagePostStaysAVideoAndUnsupportedImageUrlsAreNotGuessed() {
-        val video = """{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"id":"900000001","video":{}}}}}}"""
-        assertEquals(TikTokParseResult.Video, TikTokPostParser().parse(tikTokPage(video), "900000001"))
+        fun video(fields: String) = """{"__DEFAULT_SCOPE__":{"webapp.video-detail":{"itemInfo":{"itemStruct":{"id":"900000001","video":{$fields}}}}}}"""
+        for (streams in listOf(""""playAddr":"https://v.example/a"""", """"downloadAddr":"https://v.example/b"""",
+                """"bitrateInfo":[{"Bitrate":1}]"""))
+            assertEquals(TikTokParseResult.Video, TikTokPostParser().parse(tikTokPage(video(streams)), "900000001"))
+        // Restricted video (2026-12-02 field report, #10): the item is there, its streams are withheld from logged-out viewers.
+        assertEquals(ImageFailure.PRIVATE, assertIs<TikTokParseResult.Failure>(TikTokPostParser().parse(
+            tikTokPage(video(""""playAddr":"","downloadAddr":"","duration":201""")), "900000001")).reason)
         val unsupported = tikTokFixture().replace(".jpeg?", ".unknown?")
         assertIs<TikTokParseResult.Failure>(TikTokPostParser().parse(tikTokPage(unsupported), "900000001"))
         assertEquals(ImageFailure.SOURCE_REFUSED, assertIs<TikTokParseResult.Failure>(

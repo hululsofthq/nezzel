@@ -43,6 +43,8 @@ class MediaServices(context: Context, engine: () -> EngineAdapter, scope: Corout
             inspector.inspect(source, operationId, route)
         override suspend fun facebookVideoPageFailure(source: LinkRevision, operationId: String) =
             inspector.facebookVideoPageFailure(source, operationId)
+        override suspend fun tikTokVideoPageFailure(source: LinkRevision, operationId: String) =
+            inspector.tikTokVideoPageFailure(source, operationId)
         override fun cancel(operationId: String) { inspector.cancel(operationId) }
     }
     private val statusSaver = dev.ahmed.savlino.statuses.StatusSaver(context)
