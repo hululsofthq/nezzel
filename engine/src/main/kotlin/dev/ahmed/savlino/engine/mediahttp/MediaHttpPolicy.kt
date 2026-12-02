@@ -54,6 +54,9 @@ internal object MediaHttpPolicy {
     internal fun isThreadsCdn(host: String): Boolean =
         host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net")
 
+    internal fun isYouTubePostImage(url: HttpUrl): Boolean =
+        url.isHttps && url.port == 443 && url.host == "yt3.ggpht.com" && url.encodedPath != "/"
+
     private val threadsImagePath = Regex("/[A-Za-z0-9_./%-]{1,2048}\\.(?:jpg|jpeg|png|webp|gif|avif)")
 
     /** Bluesky's returned fullsize/thumbnail blob views, including its explicit JPEG conversion. */

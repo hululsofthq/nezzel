@@ -322,6 +322,29 @@ class ImageInspectionFlowTest {
         assertEquals(OptionsState.Error(DownloadError.LoginRequired), vm.optionsState)
     }
 
+    @Test fun youtubePostHandsOffOnlyAnAttachedCanonicalVideoAtTheCurrentRevision() {
+        val post = "https://www.youtube.com/post/SynthPost01"
+        val watch = "https://www.youtube.com/watch?v=SynthVid001"
+        val images = FakeImages { MediaInspectResult.VideoRedirect(LinkRevision(LinkInput.parse(watch)!!, it.revision)) }
+        val vm = model(images)
+        check(vm, post)
+        assertEquals(listOf(MediaSourceRoute.YOUTUBE_POST), images.routes)
+        assertEquals(watch, (vm.optionsState as OptionsState.Ready).inspection.source.link.rawUrl)
+        assertEquals(1, legacyInspections)
+
+        for (result in listOf<(LinkRevision) -> MediaInspectResult>(
+            { MediaInspectResult.Failure(ImageFailure.NO_MEDIA, ImagePhase.PAGE) },
+            { MediaInspectResult.Failure(ImageFailure.SOURCE_REFUSED, ImagePhase.PAGE) },
+            { MediaInspectResult.VideoRedirect(it) },
+            { MediaInspectResult.VideoRedirect(LinkRevision(LinkInput.parse(watch)!!, it.revision + 1)) },
+        )) {
+            val refused = model(FakeImages(result))
+            check(refused, post)
+            assertTrue(refused.optionsState is OptionsState.ImageError)
+            assertEquals(1, legacyInspections)
+        }
+    }
+
     @Test fun facebookReelGoesStraightToTheLegacyEngine() {
         val images = FakeImages()
         val vm = model(images)

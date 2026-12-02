@@ -23,6 +23,7 @@ import dev.ahmed.savlino.engine.mediaimage.ImagePhase
 import dev.ahmed.savlino.engine.mediaimage.ImageFailure
 import dev.ahmed.savlino.engine.mediaimage.ImageSaveAvailability
 import dev.ahmed.savlino.engine.tiktok.TikTokSound
+import dev.ahmed.savlino.engine.youtube.post.YouTubePostIdentity
 import dev.ahmed.savlino.locale.NezzelFormat
 import dev.ahmed.savlino.storage.StorageError
 import dev.ahmed.savlino.ui.theme.Space
@@ -110,7 +111,8 @@ internal fun ImageOptions(state: OptionsState.ImageReady, host: String, language
             else Box(frame.semantics { contentDescription = description; role = Role.Image })
         }
     }
-    if (!state.isCarousel) Text(listOfNotNull(dimensions, NezzelFormat.isolate(state.image.format.name)).joinToString(stringResource(R.string.separator)),
+    val formatKnown = state.image.proof != null || YouTubePostIdentity.parse(state.inspection.source.link.rawUrl) == null
+    if (!state.isCarousel && formatKnown) Text(listOfNotNull(dimensions, NezzelFormat.isolate(state.image.format.name)).joinToString(stringResource(R.string.separator)),
         style = MaterialTheme.typography.titleSmall)
     Text(NezzelFormat.isolate(host), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
         color = MaterialTheme.colorScheme.onSurfaceVariant)

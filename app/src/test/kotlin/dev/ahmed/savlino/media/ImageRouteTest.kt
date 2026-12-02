@@ -59,6 +59,15 @@ class ImageRouteTest {
             assertEquals(url, MediaSourceRoute.LEGACY, route(url))
     }
 
+    @Test fun youtubeCommunityPostsUseThePhotoReaderWhileVideosStayOnTheLegacyEngine() {
+        for (url in listOf("https://youtube.com/post/SynthPost01?surface=shorts&data=Synthetic&si=fixture",
+            "https://m.youtube.com/post/SynthPost01", "https://www.youtube.com/channel/SynthChannel/community?lb=SynthPost01"))
+            assertEquals(url, MediaSourceRoute.YOUTUBE_POST, route(url))
+        for (url in listOf("https://www.youtube.com/watch?v=SynthVid001", "https://www.youtube.com/shorts/SynthVid001",
+            "https://youtu.be/SynthVid001"))
+            assertEquals(url, MediaSourceRoute.LEGACY, route(url))
+    }
+
     @Test fun narrowExtensionlessCdnAndPrefixedInstagramShapes() {
         for (url in listOf("https://pbs.twimg.com/media/Synthetic?format=jpg&name=orig", "https://example.com/photo.jpg#x"))
             assertEquals(MediaSourceRoute.DIRECT_IMAGE, ImageRoute.of(dev.ahmed.savlino.domain.LinkInput.parse(url)!!))

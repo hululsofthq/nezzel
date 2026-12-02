@@ -36,6 +36,7 @@ import dev.ahmed.savlino.engine.instagram.InstagramPostIdentity
 import dev.ahmed.savlino.engine.telegram.TelegramPostIdentity
 import dev.ahmed.savlino.engine.bluesky.BlueskyPostIdentity
 import dev.ahmed.savlino.engine.threads.ThreadsPostIdentity
+import dev.ahmed.savlino.engine.youtube.post.YouTubePostIdentity
 import dev.ahmed.savlino.engine.x.XPostIdentity
 import dev.ahmed.savlino.engine.pinterest.PinterestPostIdentity
 import dev.ahmed.savlino.engine.reddit.RedditJsChallenge
@@ -77,7 +78,7 @@ internal sealed interface MediaHttpImageTransferResult {
 }
 
 private enum class PageSite { LINKEDIN, FACEBOOK, X, INSTAGRAM, TELEGRAM, BLUESKY, TIKTOK, REDDIT, PINTEREST,
-    PINTEREST_WIDGET, YOUTUBE_OEMBED, SHORT_LINK, THREADS }
+    PINTEREST_WIDGET, YOUTUBE_OEMBED, SHORT_LINK, THREADS, YOUTUBE_POST }
 private class LinkedInPageAdmission(val operationId: OperationId, val entry: String, val canonicalPost: String)
 private class ImageSaveState {
     val writeLock = Any()
@@ -174,6 +175,9 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
     internal fun fetchThreadsPost(token: OperationToken, identity: ThreadsPostIdentity): MediaHttpResult =
         fetchInternal(token, PublicMediaRequest(identity.fetchUrl, MediaHttpPurpose.PAGE), PageSite.THREADS)
 
+    internal fun fetchYouTubePost(token: OperationToken, identity: YouTubePostIdentity): MediaHttpResult =
+        fetchInternal(token, PublicMediaRequest(identity.fetchUrl, MediaHttpPurpose.PAGE), PageSite.YOUTUBE_POST)
+
     internal fun newRedditOperation(): OperationToken = createOperation(MediaHttpOperation.PAGE_AND_IMAGE, save = false)
 
     /**
@@ -229,7 +233,7 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
                 request.pageContext == null || request.hostRule != MediaHostRule.ANY
             else request.hostRule !in setOf(MediaHostRule.FACEBOOK_CDN, MediaHostRule.X_MEDIA, MediaHostRule.INSTAGRAM_CDN,
                 MediaHostRule.TELEGRAM_CDN, MediaHostRule.BLUESKY_CDN, MediaHostRule.TIKTOK_CDN, MediaHostRule.REDDIT_MEDIA,
-                MediaHostRule.PINTEREST_CDN, MediaHostRule.THREADS_CDN)))
+                MediaHostRule.PINTEREST_CDN, MediaHostRule.THREADS_CDN, MediaHostRule.YOUTUBE_POST_CDN)))
             MediaHttpResult.Failure(MediaHttpFailure.INVALID_CONTEXT)
         else fetchInternal(token, request, null, optional = true, imageCap = cap)
 
@@ -268,7 +272,7 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
 
     /** Streams HTTP bytes into private caller staging. Success is not permission to publish an image. */
     internal fun transferImage(token: OperationToken, request: PublicMediaRequest,
-        sink: OutputStream, prepareBody: (Long) -> Unit = {}): MediaHttpImageTransferResult {
+        sink: OutputStream, prepareBody: (Long, String?) -> Unit = { _, _ -> }): MediaHttpImageTransferResult {
         if (token.owner !== this) return MediaHttpImageTransferResult.Failure(MediaHttpFailure.CLOSED)
         var entered = false
         try {
@@ -335,7 +339,7 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
     }
 
     private fun streamSaveBody(token: OperationToken, save: ImageSaveState, response: Response,
-        sink: OutputStream, prepareBody: (Long) -> Unit): MediaHttpImageTransferResult.Success {
+        sink: OutputStream, prepareBody: (Long, String?) -> Unit): MediaHttpImageTransferResult.Success {
         if (response.headers.values("Content-Encoding").any { !it.trim().equals("identity", ignoreCase = true) })
             throw MediaHttpException(MediaHttpFailure.ENCODING)
         val lengths = response.headers.values("Content-Length").flatMap { it.split(',') }.map { it.trim() }
@@ -350,7 +354,9 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
         val declared = response.body.contentLength()
         if (declared > SAVE_BODY_CAP) throw MediaHttpException(MediaHttpFailure.BODY_LIMIT)
         token.requireActive()
-        prepareBody(declared)
+        val rawMime = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+        val mime = rawMime?.takeIf { it.length <= 128 && MIME.matches(it) }
+        prepareBody(declared, mime)
         val digest = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(8192)
         var count = 0L
@@ -378,8 +384,6 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
             }
         }
         if (declared >= 0 && count != declared) throw MediaHttpException(MediaHttpFailure.PARTIAL_BODY)
-        val rawMime = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
-        val mime = rawMime?.takeIf { it.length <= 128 && MIME.matches(it) }
         return synchronized(save.writeLock) {
             token.requireActive()
             MediaHttpImageTransferResult.Success(mime, count,
@@ -443,13 +447,14 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
         val telegramPage = site == PageSite.TELEGRAM
         val blueskyPage = site == PageSite.BLUESKY
         val threadsPage = site == PageSite.THREADS
+        val youtubePost = site == PageSite.YOUTUBE_POST
         val tiktokPage = site == PageSite.TIKTOK
         val redditPage = site == PageSite.REDDIT
         val pinterestPage = site == PageSite.PINTEREST
         val pinterestWidget = site == PageSite.PINTEREST_WIDGET
         val oembed = site == PageSite.YOUTUBE_OEMBED
         val shortLink = site == PageSite.SHORT_LINK
-        val browserPage = facebookPage || instagramPage || telegramPage || tiktokPage || redditPage
+        val browserPage = facebookPage || instagramPage || telegramPage || tiktokPage || redditPage || youtubePost
         if (token.owner !== this) return MediaHttpResult.Failure(MediaHttpFailure.CLOSED)
         var entered = false
         // LinkedIn: the last public post URL this read reached (entry or accepted hop), query/fragment stripped.
@@ -491,6 +496,8 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
                     !BlueskyPostIdentity.isApiRequest(url))) throw MediaHttpException(MediaHttpFailure.INVALID_CONTEXT)
             if (threadsPage && (request.purpose != MediaHttpPurpose.PAGE || token.operation != MediaHttpOperation.PAGE_AND_CAROUSEL ||
                     !ThreadsPostIdentity.isPageRequest(url))) throw MediaHttpException(MediaHttpFailure.INVALID_CONTEXT)
+            if (youtubePost && (request.purpose != MediaHttpPurpose.PAGE || token.operation != MediaHttpOperation.PAGE_AND_CAROUSEL ||
+                    !YouTubePostIdentity.isPageRequest(url))) throw MediaHttpException(MediaHttpFailure.INVALID_CONTEXT)
             if (request.purpose == MediaHttpPurpose.PAGE && ((!telegramPage && url.host in setOf("t.me", "telegram.me")) ||
                     (!blueskyPage && url.host == BlueskyPostIdentity.API_HOST) ||
                     (!threadsPage && url.host in ThreadsPostIdentity.hosts))) throw MediaHttpException(MediaHttpFailure.INVALID_CONTEXT)
@@ -539,6 +546,7 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
                         // Threads serves a data-less shell unless the request looks like a document navigation.
                         if (threadsPage) THREADS_NAVIGATION_HEADERS.forEach { (name, value) -> header(name, value) }
                         else if (browserPage) BROWSER_NAVIGATION_HEADERS.forEach { (name, value) -> header(name, value) }
+                        if (youtubePost) header("Accept-Language", "en")
                         tikTokChallenge?.let { header("Cookie", it) }
                     }
                     .tag(MediaHttpAttempt::class.java, MediaHttpAttempt())
@@ -572,6 +580,11 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
                                 if (HttpsUrl.resolve(url, response.header("Location").orEmpty())
                                         ?.let(InstagramPostIdentity::isLoginWall) == true) MediaHttpFailure.LOGIN_REQUIRED
                                 else MediaHttpFailure.INVALID_CONTEXT)
+                            if (youtubePost) {
+                                val host = HttpsUrl.resolve(url, response.header("Location").orEmpty())?.host
+                                throw MediaHttpException(if (host == "consent.youtube.com" || host == "accounts.google.com")
+                                    MediaHttpFailure.LOGIN_REQUIRED else MediaHttpFailure.INVALID_CONTEXT)
+                            }
                             val location = response.header("Location").orEmpty()
                             val located = HttpsUrl.resolve(url, location)
                                 // A shortener's http destination is read over HTTPS, as a pasted one is; an IP literal,
@@ -637,6 +650,7 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
                                 else if (pinterestPage || pinterestWidget) MediaPageLimits.PINTEREST
                                 else if (telegramPage) MediaPageLimits.TELEGRAM else if (blueskyPage) MediaPageLimits.BLUESKY
                                 else if (threadsPage) MediaPageLimits.THREADS
+                                else if (youtubePost) MediaPageLimits.YOUTUBE_POST
                                 else if (linkedInPage) MediaPageLimits.LINKEDIN
                                 else imageCap?.let { minOf(it, token.budget.imageLimit()) })
                             if (tiktokPage && tikTokChallenge == null) {
@@ -717,6 +731,7 @@ class MediaHttpClient private constructor(environment: MediaHttpEnvironment?) : 
             MediaHostRule.REDDIT_MEDIA -> request.purpose == MediaHttpPurpose.IMAGE && MediaHttpPolicy.isRedditImage(url)
             MediaHostRule.PINTEREST_CDN -> request.purpose == MediaHttpPurpose.IMAGE && MediaHttpPolicy.isPinterestImage(url)
             MediaHostRule.THREADS_CDN -> request.purpose == MediaHttpPurpose.IMAGE && MediaHttpPolicy.isThreadsImage(url)
+            MediaHostRule.YOUTUBE_POST_CDN -> request.purpose == MediaHttpPurpose.IMAGE && MediaHttpPolicy.isYouTubePostImage(url)
         }
         if (!allowed) throw MediaHttpException(MediaHttpFailure.INVALID_CONTEXT)
     }

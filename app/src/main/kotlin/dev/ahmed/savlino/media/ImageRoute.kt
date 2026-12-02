@@ -16,6 +16,7 @@ import dev.ahmed.savlino.engine.bluesky.BlueskyPostIdentity
 import dev.ahmed.savlino.engine.threads.ThreadsPostIdentity
 import dev.ahmed.savlino.engine.pinterest.PinterestPostIdentity
 import dev.ahmed.savlino.engine.reddit.RedditPostIdentity
+import dev.ahmed.savlino.engine.youtube.post.YouTubePostIdentity
 import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
@@ -40,6 +41,7 @@ object ImageRoute {
         TelegramPostIdentity.parse(link.rawUrl) != null -> MediaSourceRoute.TELEGRAM
         BlueskyPostIdentity.parse(link.rawUrl) != null -> MediaSourceRoute.BLUESKY
         ThreadsPostIdentity.parse(link.rawUrl) != null -> MediaSourceRoute.THREADS
+        YouTubePostIdentity.parse(link.rawUrl) != null -> MediaSourceRoute.YOUTUBE_POST
         // Reddit post links read their photos first; anything else is handed back to yt-dlp. v.redd.it is always video.
         RedditPostIdentity.parse(link.rawUrl)?.videoId == null && RedditPostIdentity.parse(link.rawUrl) != null ->
             MediaSourceRoute.REDDIT

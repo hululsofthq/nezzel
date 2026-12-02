@@ -66,7 +66,8 @@ class ImageSaveTransfer(private val http: MediaHttpClient, private val reference
                 if (result is ImageSaveResult.Success) {
                     val admission = references.admitSave(reference) {} ?: return failure(ImageFailure.STALE)
                     return try {
-                        val copy = ProofSink(staging, validator.newStream(result.image.format.mimeType)) {
+                        val stream = validator.newStream(result.image.format.mimeType)
+                        val copy = ProofSink(staging, stream::accept) {
                             admission.current && retired(operation, reference) == null
                         }
                         val guarded = object : OutputStream() {
@@ -125,11 +126,17 @@ class ImageSaveTransfer(private val http: MediaHttpClient, private val reference
                 MediaHttpSaveBinding(reference.source, reference.identity, reference.validity))
                 ?: return failure(retired(operation, reference) ?: ImageFailure.SAVE_UNAVAILABLE)
         }
-        val stream = validator.newStream(reference.image.format.mimeType)
+        var mimeType = reference.image.format.mimeType
+        val stream by lazy(LazyThreadSafetyMode.NONE) { validator.newStream(mimeType) }
         // Lock-free: retirement may hold the store lock while draining this Save's in-flight write.
-        val sink = ProofSink(staging, stream) { admission.current }
+        val sink = ProofSink(staging, { bytes, offset, count -> stream.accept(bytes, offset, count) }) { admission.current }
         val transferred = http.transferImage(token,
-            PublicMediaRequest(url, MediaHttpPurpose.IMAGE, pageContext, reference.hostRule), sink, prepareBody)
+            PublicMediaRequest(url, MediaHttpPurpose.IMAGE, pageContext, reference.hostRule), sink) { length, responseMime ->
+            // YouTube's resized thumbnail can be WebP while the extensionless original is PNG or JPEG.
+            if (reference.hostRule == MediaHostRule.YOUTUBE_POST_CDN && reference.image.proof == null)
+                mimeType = responseMime.orEmpty()
+            prepareBody(length)
+        }
         val success = when (transferred) {
             is MediaHttpImageTransferResult.Failure -> {
                 sink.failure?.let { return failure(it) }
@@ -177,7 +184,7 @@ class ImageSaveTransfer(private val http: MediaHttpClient, private val reference
 }
 
 /** Validates each chunk before caller staging sees it; records why it aborted the transfer. */
-internal class ProofSink(private val staging: OutputStream, private val stream: ImageRepresentationValidator.Stream,
+internal class ProofSink(private val staging: OutputStream, private val validate: (ByteArray, Int, Int) -> ImageFailure?,
     private val current: () -> Boolean) : OutputStream() {
     @Volatile var failure: ImageFailure? = null
         private set
@@ -187,7 +194,7 @@ internal class ProofSink(private val staging: OutputStream, private val stream: 
     override fun write(buffer: ByteArray, offset: Int, length: Int) {
         if (failure != null) throw SaveAbort()
         if (!current()) abort(ImageFailure.STALE)
-        stream.accept(buffer, offset, length)?.let(::abort)
+        validate(buffer, offset, length)?.let(::abort)
         try { staging.write(buffer, offset, length) }
         catch (failure: Exception) {
             // Classify locally; never carry a sink's private path/message into a result or cause.

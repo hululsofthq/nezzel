@@ -95,7 +95,7 @@ class TikTokTransferPolicyTest {
                     }
                 }
                 val result = http.transferImage(token, PublicMediaRequest(original, MediaHttpPurpose.IMAGE,
-                    hostRule = MediaHostRule.TIKTOK_CDN), sink) { prepared += it; output.prepare(it) }
+                    hostRule = MediaHostRule.TIKTOK_CDN), sink) { length, _ -> prepared += length; output.prepare(length) }
                 if (declared > 20L * 1024 * 1024) {
                     assertEquals(MediaHttpFailure.BODY_LIMIT, assertIs<MediaHttpImageTransferResult.Failure>(result).reason)
                     assertTrue(prepared.isEmpty())

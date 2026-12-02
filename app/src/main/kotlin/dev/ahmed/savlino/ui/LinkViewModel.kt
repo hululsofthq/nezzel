@@ -30,6 +30,7 @@ import dev.ahmed.savlino.engine.spotify.SpotifyMetadata
 import dev.ahmed.savlino.engine.spotify.SpotifyTrack
 import dev.ahmed.savlino.engine.tiktok.TikTokPostIdentity
 import dev.ahmed.savlino.engine.MediaSourceRoute
+import dev.ahmed.savlino.engine.youtube.post.YouTubePostIdentity
 import dev.ahmed.savlino.engine.UnavailableEngine
 import dev.ahmed.savlino.engine.YtdlpInfoCache
 import dev.ahmed.savlino.engine.facebook.FacebookLinkKind
@@ -848,7 +849,7 @@ class LinkViewModel(
             MediaSourceRoute.LEGACY -> startLegacyInspection(input, readerOrigin)
             MediaSourceRoute.DIRECT_IMAGE, MediaSourceRoute.LINKEDIN, MediaSourceRoute.FACEBOOK, MediaSourceRoute.X,
             MediaSourceRoute.INSTAGRAM, MediaSourceRoute.TELEGRAM, MediaSourceRoute.BLUESKY, MediaSourceRoute.TIKTOK,
-            MediaSourceRoute.REDDIT, MediaSourceRoute.PINTEREST, MediaSourceRoute.THREADS ->
+            MediaSourceRoute.REDDIT, MediaSourceRoute.PINTEREST, MediaSourceRoute.THREADS, MediaSourceRoute.YOUTUBE_POST ->
                 startImageInspection(images, input, route, origin)
         }
     }
@@ -976,8 +977,7 @@ class LinkViewModel(
                 }
                 is MediaInspectResult.VideoRedirect -> {
                     operationId = null; imageOperation = false
-                    // A Facebook/LinkedIn video post: yt-dlp inspects (and the job downloads) only its own clean link:
-                    // Facebook's exact watch link, LinkedIn's exact post URL; from that route's reader, at this revision.
+                    // A reader's video target must match the route's canonical link and the current revision.
                     photosUnavailable = result.photosUnavailable
                     if (legacyFallback != null && route == MediaSourceRoute.TIKTOK) {
                         showReady(legacyFallback, origin); return@launch
@@ -1001,12 +1001,12 @@ class LinkViewModel(
                         startLegacyInspection(watch, origin, tikTokPhotos = false); return@launch
                     }
                     val canonical = when (route) {
-                        MediaSourceRoute.FACEBOOK -> CANONICAL_WATCH
-                        MediaSourceRoute.LINKEDIN -> CANONICAL_LINKEDIN_POST
-                        else -> null
+                        MediaSourceRoute.FACEBOOK -> CANONICAL_WATCH.matches(watch.link.rawUrl)
+                        MediaSourceRoute.LINKEDIN -> CANONICAL_LINKEDIN_POST.matches(watch.link.rawUrl)
+                        MediaSourceRoute.YOUTUBE_POST -> YouTubePostIdentity.isWatchUrl(watch.link.rawUrl)
+                        else -> false
                     }
-                    if (canonical != null && watch.revision == source.revision &&
-                        canonical.matches(watch.link.rawUrl)) startLegacyInspection(watch, origin,
+                    if (canonical && watch.revision == source.revision) startLegacyInspection(watch, origin,
                             facebookPage = if (route == MediaSourceRoute.FACEBOOK) result.facebookPage ?: watch else null)
                     else optionsState = OptionsState.ImageError(ImageFailure.UNSUPPORTED)
                 }
@@ -1028,7 +1028,7 @@ class LinkViewModel(
     /** Only pre-verdict post-page failures get one legacy inspection; media verdicts stay terminal.
      *  yt-dlp cannot read a Facebook /share/ link, so a failed share-page read shows its own error (with Retry). */
     private fun readerFallsBack(route: MediaSourceRoute, result: MediaInspectResult.Failure, source: LinkRevision): Boolean =
-        route != MediaSourceRoute.DIRECT_IMAGE && route != MediaSourceRoute.THREADS &&
+        route != MediaSourceRoute.DIRECT_IMAGE && route != MediaSourceRoute.THREADS && route != MediaSourceRoute.YOUTUBE_POST &&
             result.phase == ImagePhase.PAGE && !tikTokPhotoLink(route, source) && when (result.reason) {
             ImageFailure.HTTP -> result.statusCode != 404 && result.statusCode != 410 && !facebookShare(route, source)
             ImageFailure.SOURCE_REFUSED, ImageFailure.BUDGET, ImageFailure.UNAVAILABLE, ImageFailure.NETWORK -> !facebookShare(route, source)
