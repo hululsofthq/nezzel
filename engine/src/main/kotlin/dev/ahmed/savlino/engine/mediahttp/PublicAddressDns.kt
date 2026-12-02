@@ -28,7 +28,7 @@ internal class PublicAddressDns internal constructor(private val token: Operatio
         val future = try {
             executor.submit<List<InetAddress>> {
                 // Copy before admitting the set, so subsequent caller mutation cannot replace a route.
-                rawResolver(hostname).take(17).map { InetAddress.getByAddress(it.address) }
+                rawResolver(hostname).take(MAX_CHECKED + 1).map { InetAddress.getByAddress(it.address) }
             }
         } catch (_: RejectedExecutionException) { throw MediaHttpException(MediaHttpFailure.BUSY) }
         val unregister = token.register(future) { future.cancel(true) }
@@ -36,9 +36,11 @@ internal class PublicAddressDns internal constructor(private val token: Operatio
             token.requireActive()
             val answers = future.get(token.remainingNanos().coerceAtLeast(1), TimeUnit.NANOSECONDS)
             token.requireActive()
-            if (answers.isEmpty() || answers.size > 16 || answers.any { !MediaHttpPolicy.allows(it) })
+            // Every answer must be public (a private one anywhere rejects the host); large CDNs such as
+            // yt3.ggpht.com return about 20, so only the first MAX_ROUTES are offered as routes.
+            if (answers.isEmpty() || answers.size > MAX_CHECKED || answers.any { !MediaHttpPolicy.allows(it) })
                 throw MediaHttpException(MediaHttpFailure.ADDRESS_REJECTED)
-            return answers
+            return answers.take(MAX_ROUTES)
         } catch (_: TimeoutException) {
             token.stop(MediaHttpFailure.TIMEOUT)
             throw MediaHttpException(token.checkActive() ?: MediaHttpFailure.TIMEOUT)
@@ -53,5 +55,10 @@ internal class PublicAddressDns internal constructor(private val token: Operatio
             unregister()
             future.cancel(true) // Does not claim that a blocked OS resolver has stopped.
         }
+    }
+
+    private companion object {
+        const val MAX_CHECKED = 64
+        const val MAX_ROUTES = 16
     }
 }

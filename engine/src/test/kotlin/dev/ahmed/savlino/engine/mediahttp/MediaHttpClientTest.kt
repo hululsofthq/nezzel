@@ -207,13 +207,23 @@ class MediaHttpClientTest {
     }
 
     @Test fun emptyAndExcessiveDnsAnswersCannotCreateSockets() {
-        for (answers in listOf(emptyList(), List(17) { PUBLIC_V4 })) {
+        for (answers in listOf(emptyList(), List(65) { PUBLIC_V4 }, List(20) { PUBLIC_V4 } + address("10.0.0.1"))) {
             fixture(resolver = { host -> if (host == "other.test") answers else listOf(PUBLIC_V4) }) { h ->
                 h.control()
                 h.client.newOperation(MediaHttpOperation.DIRECT_IMAGE).use { token ->
                     assertFailure(h.client.fetch(token, request(host = "other.test")), MediaHttpFailure.ADDRESS_REJECTED)
                     assertEquals(0, token.budget.snapshot().socketsCreated)
                 }
+            }
+        }
+    }
+
+    /** Large CDNs (yt3.ggpht.com, 2026-12-02) answer about 20 public addresses: allowed, first 16 used as routes. */
+    @Test fun manyPublicDnsAnswersAreAllowed() {
+        fixture(resolver = { host -> if (host == "other.test") List(20) { PUBLIC_V4 } else listOf(PUBLIC_V4) }) { h ->
+            h.control()
+            h.client.newOperation(MediaHttpOperation.DIRECT_IMAGE).use { token ->
+                assertIs<MediaHttpResult.Success>(h.client.fetch(token, request(host = "other.test")))
             }
         }
     }
