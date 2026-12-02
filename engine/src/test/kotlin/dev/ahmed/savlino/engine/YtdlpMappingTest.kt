@@ -524,6 +524,7 @@ class YtdlpMappingTest {
             "ERROR: This video is members-only" to DownloadError.LoginRequired,
             "ERROR: Join this channel to get access" to DownloadError.LoginRequired,
             "ERROR: This video is only available for registered users" to DownloadError.LoginRequired,
+            "ERROR: [Instagram] id: This content isn't available to everyone: It can't be seen by certain audiences." to DownloadError.LoginRequired,
             "ERROR: Video has been removed" to DownloadError.Unavailable,
             "ERROR: This video is not available in your country" to DownloadError.Unavailable,
             "ERROR: [TikTok] 7000000000000000000: Your IP address is blocked from accessing this post" to DownloadError.Unavailable,

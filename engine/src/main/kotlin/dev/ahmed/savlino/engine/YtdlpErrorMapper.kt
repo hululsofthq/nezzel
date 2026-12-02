@@ -38,7 +38,9 @@ object YtdlpErrorMapper {
             has("sign in to confirm", "sign in if", "sign in to watch", "please sign in", "not logged in",
                 "login required", "log in to", "please log in", "authentication required",
                 "private video", "video is private", "members-only", "join this channel",
-                "only available for registered users", "cookies-from-browser", "use --cookies") ||
+                "only available for registered users", "cookies-from-browser", "use --cookies",
+                // Instagram age/region-restricted posts: logged-out visitors see nothing.
+                "be seen by certain audiences") ||
                 // A 401 on a media/fragment URL is an expired selection, not a sign-in wall.
                 text.lineSequence().any { line ->
                     Regex("\\bhttp error 401\\b|\\boauth\\b[^\\n]*\\b401\\b").containsMatchIn(line) && !mediaFailure.containsMatchIn(line)
