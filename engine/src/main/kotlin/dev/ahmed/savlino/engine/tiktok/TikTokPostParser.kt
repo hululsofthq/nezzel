@@ -24,6 +24,8 @@ sealed interface TikTokParseResult {
         override fun toString() = "TikTokParseResult.Success(redacted)"
     }
     data object Video : TikTokParseResult
+    /** A video item whose streams are withheld from logged-out viewers; only a verdict once yt-dlp also found none. */
+    data object WithheldVideo : TikTokParseResult
     data class Failure(val reason: ImageFailure) : TikTokParseResult
 }
 
@@ -66,7 +68,7 @@ class TikTokPostParser {
                 // not (no play/download address, no bitrates). Signing in is the only way to see it.
                 val streams = video.path("playAddr").asText("").isNotBlank() || video.path("downloadAddr").asText("").isNotBlank() ||
                     video.path("bitrateInfo").let { it.isArray && it.size() > 0 }
-                return if (streams) TikTokParseResult.Video else TikTokParseResult.Failure(ImageFailure.PRIVATE)
+                return if (streams) TikTokParseResult.Video else TikTokParseResult.WithheldVideo
             }
             val images = post.path("images")
             if (!images.isArray || images.size() == 0) return TikTokParseResult.Failure(ImageFailure.NO_MEDIA)

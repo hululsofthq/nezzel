@@ -58,8 +58,9 @@ class TikTokPostParserTest {
                 """"bitrateInfo":[{"Bitrate":1}]"""))
             assertEquals(TikTokParseResult.Video, TikTokPostParser().parse(tikTokPage(video(streams)), "900000001"))
         // Restricted video (2026-12-02 field report, #10): the item is there, its streams are withheld from logged-out viewers.
-        assertEquals(ImageFailure.PRIVATE, assertIs<TikTokParseResult.Failure>(TikTokPostParser().parse(
-            tikTokPage(video(""""playAddr":"","downloadAddr":"","duration":201""")), "900000001")).reason)
+        // Not a verdict on its own: the photo route still hands it to yt-dlp; only yt-dlp's own "no video" makes it one.
+        for (withheld in listOf("", """"playAddr":"","downloadAddr":"","duration":201"""))
+            assertEquals(TikTokParseResult.WithheldVideo, TikTokPostParser().parse(tikTokPage(video(withheld)), "900000001"))
         val unsupported = tikTokFixture().replace(".jpeg?", ".unknown?")
         assertIs<TikTokParseResult.Failure>(TikTokPostParser().parse(tikTokPage(unsupported), "900000001"))
         assertEquals(ImageFailure.SOURCE_REFUSED, assertIs<TikTokParseResult.Failure>(

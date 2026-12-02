@@ -205,8 +205,11 @@ class PublicImageInspector(private val http: MediaHttpClient, private val decode
                     ?: return@withContext null
                 val page = TikTokPostInspector(http).read(operation.token, identity)
                 if (terminal(operation) != null) return@withContext null
-                ((page as? TikTokPageResult.Parsed)?.result as? TikTokParseResult.Failure)?.reason
-                    ?.takeIf { it == ImageFailure.PRIVATE || it == ImageFailure.GONE }
+                when (val result = (page as? TikTokPageResult.Parsed)?.result) {
+                    TikTokParseResult.WithheldVideo -> ImageFailure.PRIVATE
+                    is TikTokParseResult.Failure -> result.reason.takeIf { it == ImageFailure.PRIVATE || it == ImageFailure.GONE }
+                    else -> null
+                }
             }
         } finally { operation.token.close() }
     }
@@ -449,7 +452,7 @@ class PublicImageInspector(private val http: MediaHttpClient, private val decode
             is TikTokPageResult.Failure -> return Fetched.Failed(MediaInspectResult.Failure(page.reason, ImagePhase.PAGE, page.statusCode))
             is TikTokPageResult.Parsed -> when (val result = page.result) {
                 is TikTokParseResult.Failure -> return Fetched.Failed(failure(result.reason, ImagePhase.PAGE))
-                TikTokParseResult.Video -> return redirectTo(operation, LinkInput.parse(identity.videoUrl))
+                TikTokParseResult.Video, TikTokParseResult.WithheldVideo -> return redirectTo(operation, LinkInput.parse(identity.videoUrl))
                 is TikTokParseResult.Success -> result
             }
         }

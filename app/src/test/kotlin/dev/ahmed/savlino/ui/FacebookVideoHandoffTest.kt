@@ -60,6 +60,7 @@ class FacebookVideoHandoffTest {
             }
             override suspend fun tikTokVideoPageFailure(source: LinkRevision, operationId: String): ImageFailure? {
                 pageChecks += source
+                pageGate?.await()
                 return tikTokPageFailure
             }
         }
@@ -93,6 +94,19 @@ class FacebookVideoHandoffTest {
         engine.failure = DownloadError.Unavailable
         check("https://www.tiktok.com/@synthetic/video/900000002")
         assertTrue(pageChecks.isEmpty())
+    }
+
+    @Test fun editingDuringTheTikTokPageCheckDiscardsItsResult() {
+        tikTokPageFailure = ImageFailure.PRIVATE
+        pageGate = CompletableDeferred()
+        engine.failure = DownloadError.NoVideo
+        check("https://www.tiktok.com/@synthetic/video/900000001")
+        assertEquals(1, pageChecks.size)
+        assertTrue(vm.optionsState is OptionsState.Checking)
+        vm.edit("https://www.tiktok.com/@synthetic/video/900000003")
+        pageGate!!.complete(Unit); pump()
+        assertEquals(OptionsState.Hidden, vm.optionsState)
+        assertTrue(images.cancelled.isNotEmpty())
     }
 
     @Test fun noMediaPageKeepsItsVerdictWhenLegacyCannotFindMedia() {

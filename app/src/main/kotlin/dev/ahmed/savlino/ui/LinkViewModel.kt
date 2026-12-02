@@ -1059,6 +1059,7 @@ class LinkViewModel(
         val origin = readerOrigin ?: input.takeUnless { it.matches(source) }
         val id = newOperationId()
         operationId = id
+        imageOperation = false // A yt-dlp read; its own page checks set this while they run.
         val knownThumbnail = YouTubeOEmbed.thumbnail(source.link.rawUrl)
         optionsState = OptionsState.Checking(origin ?: source, id, earlyPreview = knownThumbnail?.let { EarlyPreview(null, it) })
         if (YouTubeOEmbed.supports(source.link.rawUrl)) {
