@@ -84,7 +84,7 @@
     <string name="private_title">Sign-in needed</string>
     <string name="private_body">This content needs sign-in — Nezzel only saves public posts</string>
     <string name="source_refused_title">The site refused access</string>
-    <string name="source_refused_body">The site blocked Nezzel’s request — try another public link</string>
+    <string name="source_refused_body">The site blocked this connection. Try again later, or switch between Wi-Fi and mobile data</string>
     <string name="protected_title">This video is protected</string>
     <string name="protected_body">Nezzel can’t save protected videos — try a public, unprotected video</string>
     <string name="no_formats_title">Nothing to download here</string>

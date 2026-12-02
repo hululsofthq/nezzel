@@ -84,7 +84,7 @@
     <string name="private_title">يلزم تسجيل الدخول</string>
     <string name="private_body">هذا المحتوى يتطلب تسجيل الدخول، ويحفظ Nezzel المنشورات العامة فقط</string>
     <string name="source_refused_title">الموقع يمنع الوصول</string>
-    <string name="source_refused_body">منع الموقع Nezzel من الوصول إلى المحتوى، جرّب رابطًا عامًا آخر</string>
+    <string name="source_refused_body">حظر الموقع هذا الاتصال. حاول لاحقًا، أو بدّل بين الواي فاي وبيانات الجوال</string>
     <string name="protected_title">هذا الفيديو محمي</string>
     <string name="protected_body">لا يستطيع Nezzel حفظ الفيديوهات المحمية، جرّب فيديو عامًا غير محمي</string>
     <string name="no_formats_title">لا شيء للتنزيل هنا</string>

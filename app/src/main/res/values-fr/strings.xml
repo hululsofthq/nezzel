@@ -84,7 +84,7 @@
     <string name="private_title">Connexion requise</string>
     <string name="private_body">Ce contenu nécessite une connexion — Nezzel enregistre seulement les publications publiques</string>
     <string name="source_refused_title">Le site refuse l’accès</string>
-    <string name="source_refused_body">Le site a bloqué la demande de Nezzel — essayez un autre lien public</string>
+    <string name="source_refused_body">Le site a bloqué cette connexion. Réessayez plus tard ou passez du Wi-Fi aux données mobiles</string>
     <string name="protected_title">Cette vidéo est protégée</string>
     <string name="protected_body">Nezzel ne peut pas enregistrer les vidéos protégées — essayez une vidéo publique sans protection</string>
     <string name="no_formats_title">Rien à télécharger ici</string>
