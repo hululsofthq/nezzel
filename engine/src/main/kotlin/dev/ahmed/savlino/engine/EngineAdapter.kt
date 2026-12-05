@@ -24,7 +24,8 @@ interface EngineAdapter {
     /** User Retry after a failed local initialization: skip the remaining backoff. */
     fun retryInitialization() = Unit
     /** STABLE binary maintenance; caller owns cadence and transfer exclusion. */
-    suspend fun updateYtdlp(): EngineUpdateResult = EngineUpdateResult.Failure(DownloadError.EngineUnavailable)
+    suspend fun updateYtdlp(): EngineUpdateResult = EngineUpdateResult.Failure(DownloadError.EngineUnavailable,
+        reason = UpdateFailReason.UNAVAILABLE)
     /** Network-only first stage of [updateYtdlp]: touches neither the installed binary nor the native gate; cancellable. */
     suspend fun prepareYtdlpUpdate(): PreparedUpdate = PreparedUpdate.Unstaged
     /** Local second stage; runs to completion once begun. Consumes [prepared]. */
