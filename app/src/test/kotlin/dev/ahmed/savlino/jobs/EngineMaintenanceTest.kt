@@ -18,13 +18,14 @@ class EngineMaintenanceTest {
         var version = "2025.11.12"
         var fail = false
         var rolledBack = false
+        var reason = dev.ahmed.savlino.engine.UpdateFailReason.INSTALL
         var hold: CompletableDeferred<Unit>? = null
         override suspend fun installedVersion() = version
         override suspend fun updateYtdlp(): EngineUpdateResult {
             hold?.await()
             version = "2026.08.19"
             if (rolledBack) { version = "2025.11.12"; return EngineUpdateResult.Failure(DownloadError.Failed, usingBuiltIn = true) }
-            return if (fail) EngineUpdateResult.Failure(DownloadError.Network)
+            return if (fail) EngineUpdateResult.Failure(DownloadError.Network, reason = reason)
                 else EngineUpdateResult.Success("2025.11.12", version)
         }
     }
@@ -83,6 +84,22 @@ class EngineMaintenanceTest {
         assertTrue(EngineMaintenance(app, engine, { false }, { now }).checkOnStartup())
         assertEquals("2026.08.19", engine.version)
     }
+    @Test fun failedChecksCountTheirReasonBesideTheOldKeyAndSuccessCountsNoReason() = runBlocking {
+        for (reason in dev.ahmed.savlino.engine.UpdateFailReason.values()) {
+            val engine = UpdatingEngine().apply { fail = true; this.reason = reason }
+            val counted = mutableListOf<String>()
+            val maintenance = EngineMaintenance(app, engine, { false }, { 20 * day }).apply { onResult = { counted += it } }
+            app.getSharedPreferences("engine-maintenance", 0).edit().clear().putBoolean("launched", true).commit()
+            maintenance.checkOnStartup()
+            assertEquals(listOf("engine.update.failed", "engine.update.failed.${reason.name.lowercase()}"), counted)
+            assertTrue(counted.toString(), counted.all { dev.ahmed.savlino.usage.UsageKeys.allowed(it) })
+        }
+        val ok = mutableListOf<String>()
+        app.getSharedPreferences("engine-maintenance", 0).edit().clear().putBoolean("launched", true).commit()
+        EngineMaintenance(app, UpdatingEngine(), { false }, { 20 * day }).apply { onResult = { ok += it } }.checkOnStartup()
+        assertEquals(listOf("engine.update.ok"), ok)
+    }
+
     @Test fun failedChecksAreSilentTypedSettingsStateRefreshActualVersionAndRateLimitedAcrossRestart() = runBlocking {
         var now = 20 * day
         val engine = UpdatingEngine().apply { fail = true }

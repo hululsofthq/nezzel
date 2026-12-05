@@ -96,6 +96,7 @@ object UsageKeys {
         addAll(listOf("ar", "en", "fr").map { "lang.$it" })
         addAll(listOf("day0", "d1-7", "d8-30", "d31up").map { "age.$it" })
         addAll(listOf("ok", "failed").map { "engine.update.$it" })
+        addAll(listOf("limited", "status", "timeout", "connect", "verify", "install", "unavailable").map { "engine.update.failed.$it" })
         addAll(listOf("d0-7", "d8-30", "d31up", "bundled").map { "engine.fresh.$it" })
         addAll(listOf("compact", "medium", "expanded").map { "screen.$it" })
     }

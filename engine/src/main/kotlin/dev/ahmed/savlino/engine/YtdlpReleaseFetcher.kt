@@ -45,7 +45,11 @@ internal class StagedYtdlp(val file: File?, val tag: String, val name: String) :
 }
 
 /** Fixed messages only: no URL, tag or server text reaches an exception or log. */
-internal class ReleaseFetchException(reason: String) : IOException(reason)
+internal class ReleaseFetchException(reason: String, val kind: UpdateFailReason = kindOf(reason)) : IOException(reason) {
+    private companion object {
+        fun kindOf(reason: String) = when (reason) { "install" -> UpdateFailReason.INSTALL; "status" -> UpdateFailReason.STATUS; else -> UpdateFailReason.VERIFY }
+    }
+}
 
 /** The install failed and put the bundled yt-dlp back: the app now runs the built-in copy. */
 internal class YtdlpBundledRestored : IOException("bundled restored")
@@ -163,7 +167,7 @@ internal class YtdlpReleaseFetcher(private val client: OkHttpClient, private val
         } finally { if (!kept) temp.delete() }
     }
 
-    private fun rejected() = PreparedUpdate.Failed(EngineUpdateResult.Failure(DownloadError.Failed))
+    private fun rejected() = PreparedUpdate.Failed(EngineUpdateResult.Failure(DownloadError.Failed, reason = UpdateFailReason.VERIFY))
 
     private fun assetUrl(release: JsonNode, asset: String): String? = release.get("assets")
         ?.firstOrNull { it.get("name")?.asText() == asset }
@@ -181,7 +185,8 @@ internal class YtdlpReleaseFetcher(private val client: OkHttpClient, private val
         repeat(YtdlpRelease.MAX_HOPS + 1) {
             val next = exchange(url) { response ->
                 if (response.isRedirect) return@exchange allowed(response.header("Location")?.let(url::resolve)) to null
-                if (response.code != 200) throw ReleaseFetchException("status")
+                if (response.code != 200) throw ReleaseFetchException("status",
+                    if (response.code == 403 || response.code == 429) UpdateFailReason.LIMITED else UpdateFailReason.STATUS)
                 val body = response.body
                 if (body.contentLength() > cap) throw ReleaseFetchException("size")
                 val digest = MessageDigest.getInstance("SHA-256")
@@ -218,6 +223,13 @@ internal class YtdlpReleaseFetcher(private val client: OkHttpClient, private val
     }
 
     companion object {
+        /** Reason for a failed fetch: our own fixed-text exceptions, a timeout, else any other I/O error. */
+        fun reasonOf(error: Exception): UpdateFailReason = when (error) {
+            is ReleaseFetchException -> error.kind
+            is java.io.InterruptedIOException -> UpdateFailReason.TIMEOUT // SocketTimeoutException and OkHttp call timeouts.
+            else -> UpdateFailReason.CONNECT
+        }
+
         /** Distinct from anything yt-dlp writes to TMPDIR (also the cache directory). */
         const val TEMP_PREFIX = "yt-dlp-update-"
 
