@@ -506,6 +506,14 @@
         <item quantity="one">%1$s new</item>
         <item quantity="other">%1$s new</item>
     </plurals>
+    <string name="statuses_filter_empty">Nothing here with this filter</string>
+    <string name="statuses_show_all">Show all</string>
+    <!-- On a tile that stands for several copies of the same status: "×3". -->
+    <string name="statuses_copies_badge">×%1$s</string>
+    <plurals name="statuses_copies_n">
+        <item quantity="one">%1$s copy</item>
+        <item quantity="other">%1$s copies</item>
+    </plurals>
 
     <!-- Multi-media posts: naming, Downloads order, TikTok photos and sound. -->
     <string name="saved_post_position">%1$s of %2$s</string>

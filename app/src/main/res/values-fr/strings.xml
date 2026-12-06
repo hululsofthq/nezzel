@@ -517,6 +517,14 @@
         <item quantity="many">%1$s nouveaux</item>
         <item quantity="other">%1$s nouveaux</item>
     </plurals>
+    <string name="statuses_filter_empty">Rien ici avec ce filtre</string>
+    <string name="statuses_show_all">Tout afficher</string>
+    <string name="statuses_copies_badge">×%1$s</string>
+    <plurals name="statuses_copies_n">
+        <item quantity="one">%1$s exemplaire</item>
+        <item quantity="many">%1$s exemplaires</item>
+        <item quantity="other">%1$s exemplaires</item>
+    </plurals>
 
     <!-- Multi-media posts: naming, Downloads order, TikTok photos and sound. -->
     <string name="saved_post_position">%1$s sur %2$s</string>

@@ -45,10 +45,11 @@ class StatusesScreenTest {
     @After fun close() { controller.pause().stop().destroy() }
 
     private val media = FakeStatusMedia()
-    private fun show(library: StatusLibrary?) {
+    private fun show(library: StatusLibrary?, duplicates: StatusDuplicateFinder = fixedDuplicates(emptyList())) {
         activity.setContent {
             NezzelTheme(ThemePref.Light, false) {
-                dev.ahmed.savlino.viewer.ViewerHost { CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts()) { StatusesScreen(library, "en") } }
+                dev.ahmed.savlino.viewer.ViewerHost { CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts(),
+                    LocalStatusDuplicates provides duplicates) { StatusesScreen(library, "en") } }
             }
         }
         compose.waitForIdle()
@@ -58,6 +59,8 @@ class StatusesScreenTest {
     /** The corner Save buttons: silent for TalkBack (the tile carries Save as an action), so found by tag. */
     private fun gridSaves() = hasTestTag("status-save") and !hasAnyAncestor(viewer())
     private fun viewer() = hasTestTag(dev.ahmed.savlino.viewer.VIEWER_TAG)
+    /** The New chip with its count (the count is its own bidi-isolated text). */
+    private fun newChip(count: Int) = hasText(s(R.string.statuses_new)) and hasText("\u2066$count\u2069") and hasClickAction()
     private fun tiles(kind: Int) = compose.onAllNodes(hasContentDescription(s(kind), substring = true) and hasClickAction())
 
     @Test fun grantScreenShowsFoundAppsOneButtonAndOpensThePicker() {
@@ -100,7 +103,7 @@ class StatusesScreenTest {
         // An earlier visit showed up to the fourth status: the three above it are new to Nezzel.
         dev.ahmed.savlino.locale.AppPreferences(activity).statusVisits.markSeen(FakeStatusLibrary.MAIN, item(4, false).lastModifiedMillis!!)
         show(FakeStatusLibrary(ready()))
-        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_new_n, 3, "3")).assertExists()
+        compose.onNode(newChip(3)).assertExists()
         tiles(R.string.statuses_video).assertCountEquals(5)
         tiles(R.string.statuses_photo).assertCountEquals(4)
         compose.onAllNodes(hasContentDescription(s(R.string.statuses_saved), substring = true)).assertCountEquals(3)
@@ -115,13 +118,13 @@ class StatusesScreenTest {
     @Test fun leavingNezzelForWhatsAppAndComingBackStartsANewVisit() {
         val library = FakeStatusLibrary(ready((2..5).map { item(it, false) }))
         show(library)
-        compose.onAllNodes(hasText(activity.resources.getQuantityString(R.plurals.statuses_new_n, 1, "1"))).assertCountEquals(0)
+        compose.onAllNodes(hasText(s(R.string.statuses_new)) and hasClickAction()).assertCountEquals(0)
         // The owner switches to WhatsApp (Nezzel stops), a newer status arrives, then Nezzel comes back.
         controller.pause().stop()
         library.access = ready((1..5).map { item(it, false) })
         controller.start().resume()
         compose.waitForIdle()
-        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_new_n, 1, "1")).assertExists()
+        compose.onNode(newChip(1)).assertExists()
     }
 
     @Test fun onlyPhotosHideTheFiltersAndOneAccountHidesAccountChips() {
@@ -454,5 +457,60 @@ class StatusesScreenTest {
         compose.onNodeWithText(s(R.string.statuses_hide_done)).performClick()
         compose.waitForIdle()
         tiles(R.string.statuses_photo).assertCountEquals(1)
+    }
+
+    @Test fun copiesOfOneStatusAreOneTileWithTheirCountAndOpenTogether() {
+        val items = listOf(item(1, false), item(2, false), item(3, false))
+        show(FakeStatusLibrary(ready(items)), duplicates = fixedDuplicates(listOf(listOf(items[0].uri, items[2].uri))))
+        tiles(R.string.statuses_photo).assertCountEquals(2)
+        compose.onAllNodes(hasTestTag("status-copies"), useUnmergedTree = true).assertCountEquals(1)
+        val copies = activity.resources.getQuantityString(R.plurals.statuses_copies_n, 2, "2")
+        // Headers count statuses: the stack's two copies count two.
+        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_count, 3, "3")).assertExists()
+        compose.onNode(hasContentDescription(copies, substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        // The viewer opens on the newest copy; the other copy is the next page.
+        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "1", "3")).assertIsDisplayed()
+    }
+
+    @Test fun theNewChipShowsOnlyNewOnesAndSelectThenPicksThemAll() {
+        dev.ahmed.savlino.locale.AppPreferences(activity).statusVisits.markSeen(MAIN, item(4, false).lastModifiedMillis!!)
+        show(FakeStatusLibrary(ready()))
+        compose.onNode(newChip(3)).performClick()
+        compose.waitForIdle()
+        tiles(R.string.statuses_video).assertCountEquals(2)
+        tiles(R.string.statuses_photo).assertCountEquals(1)
+        compose.onNode(hasText(s(R.string.statuses_select_new)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_selected, 3, "3")).assertExists()
+    }
+
+    @Test fun choicesThatLeaveNothingSaySoAndShowAllPutsThemBack() {
+        dev.ahmed.savlino.locale.AppPreferences(activity).statusVisits.markSeen(MAIN, item(2, false).lastModifiedMillis!!)
+        show(FakeStatusLibrary(ready(listOf(item(1, true), item(2, false), item(3, false)))))
+        compose.onNode(newChip(1)).performClick()
+        compose.onNode(hasText(s(R.string.statuses_filter_photos)) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        tiles(R.string.statuses_photo).assertCountEquals(0)
+        compose.onNodeWithText(s(R.string.statuses_filter_empty)).assertExists()
+        compose.onNode(hasText(s(R.string.statuses_show_all)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(s(R.string.statuses_filter_empty)).assertDoesNotExist()
+        tiles(R.string.statuses_photo).assertCountEquals(2)
+        tiles(R.string.statuses_video).assertCountEquals(1)
+    }
+
+    @Test fun aTimePillKeepsTheSectionOnceItsHeaderScrollsAway() {
+        // Two days of photos, a screenful each.
+        val items = (1..60).map { item(it, false) } + (61..120).map { item(it, false).let { s -> s.copy(lastModifiedMillis = s.lastModifiedMillis!! - 86_400_000L) } }
+        show(FakeStatusLibrary(ready(items)))
+        compose.onNode(hasTestTag("status-time-pill"), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+        compose.waitForIdle()
+        compose.onNode(hasTestTag("status-time-pill"), useUnmergedTree = true).assertExists()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNode(hasTestTag("status-time-pill"), useUnmergedTree = true).assertDoesNotExist()
     }
 }

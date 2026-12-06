@@ -682,4 +682,26 @@ class StatusesStateTest {
         assertEquals(StatusSort.LONGEST, state.sort)
     }
 
+    @Test fun aStackShowsItsCoverCountsEveryCopyAndSavesOnlyTheCover() = runTest {
+        val items = mixed()
+        val library = FakeStatusLibrary(ready(items))
+        val state = StatusesState(library, this, duplicates = fixedDuplicates(listOf(listOf(items[4].uri, items[7].uri))))
+        state.refresh(); advanceUntilIdle()
+        assertEquals(8, state.visible.size)
+        assertFalse(state.visible.any { it.uri == items[7].uri })
+        assertEquals(2, state.weight(items[4].uri))
+        assertEquals("chips count statuses, not tiles", FilterCounts(all = 9, photos = 4, videos = 5, new = 3), state.counts)
+        state.openPreview(state.visible.first { it.uri == items[4].uri })
+        val pages = state.previewItems.map { it.uri }
+        assertEquals("the copy follows its cover in the viewer", pages.indexOf(items[4].uri) + 1, pages.indexOf(items[7].uri))
+        state.closePreview()
+        state.selectAll()
+        assertTrue(items[4].uri in state.selection)
+        assertFalse(items[7].uri in state.selection)
+        // The cover expires: the copy stands on its own again.
+        library.access = ready(items.filter { it.uri != items[4].uri })
+        state.refresh(); advanceUntilIdle()
+        assertTrue(state.visible.any { it.uri == items[7].uri })
+        assertEquals(1, state.weight(items[7].uri))
+    }
 }

@@ -28,6 +28,12 @@ import kotlinx.coroutines.sync.withPermit
 enum class StatusFilter { ALL, PHOTOS, VIDEOS }
 
 /** One account card: [preview] holds at most [PREVIEW_COUNT] items, newest first. */
+/**
+ * What each type chip would show with the other choices as they are: [new] follows the type and Hide done, the types
+ * follow New and Hide done. Counts are statuses, so a stack of 3 copies counts 3, as in the headers.
+ */
+data class FilterCounts(val all: Int = 0, val photos: Int = 0, val videos: Int = 0, val new: Int = 0)
+
 data class AccountSummary(val source: StatusSource, val total: Int, val newCount: Int, val preview: List<StatusItem>)
 
 const val PREVIEW_COUNT = 4
@@ -70,7 +76,8 @@ sealed interface StatusEvent {
  * Confirmed copies run one at a time in [scope] and finish across tab switches and rotation.
  */
 class StatusesState(private val library: StatusLibrary?, private val scope: CoroutineScope, opened: StatusSource? = null,
-                    private val visits: StatusVisits? = null, private val factsReader: StatusFactsReader? = null) {
+                    private val visits: StatusVisits? = null, private val factsReader: StatusFactsReader? = null,
+                    private val duplicates: StatusDuplicateFinder? = null) {
     /**
      * With [visits], new means newer than what an earlier visit showed of that account; the mark moves only when a
      * visit ends, so it holds for the whole visit and a killed process loses nothing. No earlier visit: nothing is
@@ -97,6 +104,14 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     var videoFilter: VideoFilter get() = videoFilterState
         set(value) { videoFilterState = value; keepSelectionShown() }
     var sort by mutableStateOf(StatusSort.NEWEST)
+    private var newOnlyState by mutableStateOf(false)
+    /** The New chip: only statuses new since the last visit. Not kept across visits: what is new changes with each one. */
+    var newOnly: Boolean get() = newOnlyState
+        set(value) { newOnlyState = value; keepSelectionShown() }
+    /** Copies of one status as [duplicates] found them, newest first; [stacks] keeps the ones still listed. */
+    private var duplicateGroups by mutableStateOf<List<List<Uri>>>(emptyList())
+    private var duplicatesJob: Job? = null
+    private var duplicatesFor: List<Any?>? = null
     private var hideDoneState by mutableStateOf(false)
     /** Hides what is done: opened in the viewer or saved. */
     var hideDone: Boolean get() = hideDoneState
@@ -158,9 +173,24 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             }
         }.orEmpty()
     }
+    /**
+     * One tile per status, or per stack of copies: cover (the newest copy still listed) to every copy, cover first.
+     * The grid shows the cover with ×N; the viewer shows the copies right after it.
+     */
+    val stacks: Map<Uri, List<Uri>> by derivedStateOf {
+        if (duplicateGroups.isEmpty()) emptyMap() else {
+            val live = ready?.items.orEmpty().mapTo(HashSet()) { it.uri }
+            buildMap { for (group in duplicateGroups) group.filter { it in live }.takeIf { it.size > 1 }?.let { put(it.first(), it) } }
+        }
+    }
+    private val stacked: Set<Uri> by derivedStateOf { stacks.values.flatMapTo(HashSet()) { it.drop(1) } }
+    /** How many statuses a tile stands for: 1, or the copies in its stack. */
+    fun weight(uri: Uri): Int = stacks[uri]?.size ?: 1
     private val accountItems by derivedStateOf {
         val chosen = selectedAccount
-        if (chosen == null) markedItems else markedItems.filter { it.source == chosen }
+        val hidden = stacked
+        if (chosen == null && hidden.isEmpty()) markedItems
+        else markedItems.filter { (chosen == null || it.source == chosen) && it.uri !in hidden }
     }
     /** Filters only when both kinds exist; otherwise every chip but All would be empty. */
     val showFilters by derivedStateOf { accountItems.let { items -> items.any { it.isVideo } && items.any { !it.isVideo } } }
@@ -174,20 +204,48 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     val visible: List<StatusItem> by derivedStateOf {
         val filters = showFilters
         val hide = hideDone && showHideDone
+        val onlyNew = newOnly
         // Facts are read only when a view needs them, so reading more of them never redoes the plain views.
         val refine = videoFilter.takeIf { showVideoFilters } ?: VideoFilter.ANY
         val known = if (refine != VideoFilter.ANY || sort == StatusSort.LONGEST) facts else emptyMap()
         sortStatuses(accountItems.filter { item ->
             (!filters || when (filter) { StatusFilter.ALL -> true; StatusFilter.PHOTOS -> !item.isVideo; StatusFilter.VIDEOS -> item.isVideo }) &&
-                (!hide || !item.done) && refine.matches(item, known[item.uri])
+                (!hide || !item.done) && (!onlyNew || item.isNew) && refine.matches(item, known[item.uri])
         }, sort) { known[it.uri] }
+    }
+    /** Chip counts in one pass; see [FilterCounts]. */
+    val counts: FilterCounts by derivedStateOf {
+        val hide = hideDone && showHideDone
+        val onlyNew = newOnly
+        val type = filter.takeIf { showFilters } ?: StatusFilter.ALL
+        val stacks = stacks
+        var all = 0; var photos = 0; var videos = 0; var new = 0
+        for (item in accountItems) {
+            if (hide && item.done) continue
+            val weight = stacks[item.uri]?.size ?: 1
+            if (item.isNew && (type == StatusFilter.ALL || item.isVideo == (type == StatusFilter.VIDEOS))) new += weight
+            if (onlyNew && !item.isNew) continue
+            all += weight
+            if (item.isVideo) videos += weight else photos += weight
+        }
+        FilterCounts(all, photos, videos, new)
+    }
+    /** The New chip shows while something is new, and stays while it is on so it can be turned off. */
+    val showNew get() = newOnly || counts.new > 0
+    /** The choices leave nothing to show, though the account has statuses: say so and offer Show all. */
+    val filteredEmpty get() = visible.isEmpty() && accountItems.isNotEmpty() && !checkingFacts
+    /** Show all: every choice back to its default. */
+    fun showAll() {
+        filterState = StatusFilter.ALL; videoFilterState = VideoFilter.ANY; hideDoneState = false; newOnlyState = false
     }
     /** What the viewer swipes through, with live saved marks; statuses that expired drop out. */
     val previewItems: List<StatusItem> get() {
         val byUri = ready?.items.orEmpty().associateBy { it.uri }
-        return previewOrder.ifEmpty { visible.map { it.uri } }.mapNotNull { byUri[it]?.let(::marked) }
+        return previewOrder.ifEmpty { pageOrder() }.mapNotNull { byUri[it]?.let(::marked) }
     }
-    fun openPreview(item: StatusItem) { previewOrder = visible.map { it.uri }; preview = item }
+    /** The shown tiles in order, each stack's copies right after its cover. */
+    private fun pageOrder(): List<Uri> = stacks.let { stacks -> visible.flatMap { stacks[it.uri] ?: listOf(it.uri) } }
+    fun openPreview(item: StatusItem) { previewOrder = pageOrder(); preview = item }
     /** The viewer showed [item]: it is done from now on (dimmed, and hidden by Hide done once the viewer closes). */
     fun markDone(item: StatusItem) {
         if (item.done || item.uri in doneNow) return
@@ -276,6 +334,23 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
                     withContext(NonCancellable) { reader.flush(ready?.items.orEmpty()) }
                 }
             }
+        }
+    }
+
+    /**
+     * Stacks copies of one status, off the main thread, once per new list (a rescan with the same files reuses the last
+     * answer). A failure leaves every status on its own tile.
+     */
+    private fun findDuplicates() {
+        val finder = duplicates ?: return
+        val items = ready?.items.orEmpty()
+        val key = items.map { Triple(it.uri, it.sizeBytes, it.lastModifiedMillis) }
+        if (key == duplicatesFor) return
+        duplicatesJob?.cancel()
+        duplicatesJob = scope.launch {
+            val found = try { finder.groups(items) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return@launch }
+            duplicateGroups = found.filter { it.size > 1 }
+            duplicatesFor = key
         }
     }
 
@@ -374,6 +449,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             // A read started on the old list may hold facts of files that changed meanwhile: start over on the new one.
             stopFacts()
             readFacts()
+            findDuplicates()
             recordSeen()
             countReady()
         }
@@ -422,6 +498,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         account = source
         filterState = StatusFilter.ALL
         videoFilterState = VideoFilter.ANY
+        newOnlyState = false
         recordSeen()
         // Another account's videos: the reader moves over to them.
         stopFacts()
