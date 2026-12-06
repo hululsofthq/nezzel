@@ -53,7 +53,7 @@ class EngineTimeoutRecoveryTest {
 
     @Test fun coldInstalledVersionDestroysHungProbeAndAllowsSubsequentInspection() = runBlocking {
         val runtime = Runtime().apply { versionHangs = true; action = { _, _ -> metadata } }
-        val engine = YoutubedlEngine(runtime, EngineLimits(selfTestMs = 100))
+        val engine = isolatedEngine(runtime, EngineLimits(selfTestMs = 100))
         try { assertNull(withTimeout(2000) { engine.installedVersion() }) }
         finally { runtime.destroyed.countDown() }
         assertTrue(runtime.destroys.get() >= 1, "cold --version tree destroyed")
@@ -71,7 +71,7 @@ class EngineTimeoutRecoveryTest {
             versionHangs = true; action = { _, _ -> metadata }
             onUpdate = { updates.incrementAndGet() }
         }
-        val engine = YoutubedlEngine(runtime, EngineLimits(selfTestMs = 100, updateMs = 4000))
+        val engine = isolatedEngine(runtime, EngineLimits(selfTestMs = 100, updateMs = 4000))
         try {
             assertEquals(EngineUpdateResult.Failure(DownloadError.Network), withTimeout(2000) { engine.updateYtdlp() })
         } finally { runtime.destroyed.countDown() } // Also unwind the engine-owned updater on a red run.
@@ -86,7 +86,7 @@ class EngineTimeoutRecoveryTest {
     @Test fun coldMediaVersionProbesUseSelfTestDeadlineAndReleaseAdmission() = runBlocking {
         for (inspection in listOf(true, false)) {
             val runtime = Runtime().apply { versionHangs = true; action = { _, _ -> metadata } }
-            val engine = YoutubedlEngine(runtime, EngineLimits(selfTestMs = 100, inspectMs = 5000))
+            val engine = isolatedEngine(runtime, EngineLimits(selfTestMs = 100, inspectMs = 5000))
             try {
                 if (inspection) assertEquals(InspectResult.Failure(DownloadError.Network), withTimeout(2000) {
                     engine.inspect(source, "cold-inspect")
@@ -102,7 +102,7 @@ class EngineTimeoutRecoveryTest {
 
     @Test fun successfulColdVersionDoesNotLimitTheFollowingInspectionToSelfTestBudget() = runBlocking {
         val runtime = Runtime().apply { action = { _, _ -> Thread.sleep(300); metadata } }
-        val engine = YoutubedlEngine(runtime, EngineLimits(selfTestMs = 100, inspectMs = 2000))
+        val engine = isolatedEngine(runtime, EngineLimits(selfTestMs = 100, inspectMs = 2000))
         assertIs<InspectResult.Success>(withTimeout(3000) { engine.inspect(source, "metadata-budget") })
         assertEquals(0, runtime.destroys.get())
     }
@@ -122,7 +122,7 @@ class EngineTimeoutRecoveryTest {
         val runtime = Runtime()
         runtime.action = { _, _ -> runtime.hang() }
         val started = System.nanoTime()
-        val result = withTimeout(5000) { YoutubedlEngine(runtime, fast).inspect(source, "inspect") }
+        val result = withTimeout(5000) { isolatedEngine(runtime, fast).inspect(source, "inspect") }
         assertEquals(InspectResult.Failure(DownloadError.Network), result)
         assertTrue(runtime.destroys.get() >= 1, "process tree destroyed via the canceller")
         assertTrue((System.nanoTime() - started) / 1_000_000 >= 300)
@@ -136,7 +136,7 @@ class EngineTimeoutRecoveryTest {
             if (args.contains("--dump-json")) metadata
             else { entered.countDown(); check(release.await(5, TimeUnit.SECONDS)); download(dir)(args, line) }
         }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         val transfer = async(Dispatchers.Default) { engine.download(command(), dir) {} }
         try {
             assertTrue(withContext(Dispatchers.IO) { entered.await(3, TimeUnit.SECONDS) })
@@ -150,7 +150,7 @@ class EngineTimeoutRecoveryTest {
         val updating = CountDownLatch(1); val release = CountDownLatch(1)
         val runtime = Runtime().apply { action = { _, _ -> metadata } }
         runtime.onUpdate = { updating.countDown(); check(release.await(5, TimeUnit.SECONDS)); runtime.version = "2026.08.19" }
-        val engine = YoutubedlEngine(runtime, EngineLimits(inspectMs = 300, updateMs = 5000))
+        val engine = isolatedEngine(runtime, EngineLimits(inspectMs = 300, updateMs = 5000))
         val update = async(Dispatchers.Default) { engine.updateYtdlp() }
         var inspection: Deferred<InspectResult>? = null
         try {
@@ -169,7 +169,7 @@ class EngineTimeoutRecoveryTest {
         val updating = CountDownLatch(1); val release = CountDownLatch(1)
         val runtime = Runtime().apply { action = { _, _ -> metadata } }
         runtime.onUpdate = { updating.countDown(); check(release.await(5, TimeUnit.SECONDS)); error("update failed") }
-        val engine = YoutubedlEngine(runtime, EngineLimits(inspectMs = 300, updateMs = 5000))
+        val engine = isolatedEngine(runtime, EngineLimits(inspectMs = 300, updateMs = 5000))
         val update = async(Dispatchers.Default) { engine.updateYtdlp() }
         var inspection: Deferred<InspectResult>? = null
         try {
@@ -185,7 +185,7 @@ class EngineTimeoutRecoveryTest {
         val updating = CountDownLatch(1); val release = CountDownLatch(1); val executions = AtomicInteger()
         val runtime = Runtime().apply { action = { _, _ -> executions.incrementAndGet(); metadata } }
         runtime.onUpdate = { updating.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         val update = async(Dispatchers.Default) { engine.updateYtdlp() }
         try {
             assertTrue(withContext(Dispatchers.IO) { updating.await(3, TimeUnit.SECONDS) })
@@ -203,7 +203,7 @@ class EngineTimeoutRecoveryTest {
         val updating = CountDownLatch(1); val release = CountDownLatch(1); val executions = AtomicInteger()
         val runtime = Runtime().apply { action = { _, _ -> executions.incrementAndGet(); metadata } }
         runtime.onUpdate = { updating.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         val update = async(Dispatchers.Default) { engine.updateYtdlp() }
         try {
             assertTrue(withContext(Dispatchers.IO) { updating.await(3, TimeUnit.SECONDS) })
@@ -223,7 +223,7 @@ class EngineTimeoutRecoveryTest {
         val dir = temp.newFolder()
         val runtime = Runtime().apply { action = { args, line -> executions.incrementAndGet(); download(dir)(args, line) } }
         runtime.onUpdate = { updating.countDown(); check(release.await(5, TimeUnit.SECONDS)); error("update failed") }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         val update = async(Dispatchers.Default) { engine.updateYtdlp() }
         var transfer: Deferred<TransferResult>? = null
         try {
@@ -241,7 +241,7 @@ class EngineTimeoutRecoveryTest {
         val updating = CountDownLatch(1); val release = CountDownLatch(1); val executions = AtomicInteger()
         val runtime = Runtime().apply { action = { _, _ -> executions.incrementAndGet(); metadata } }
         runtime.onUpdate = { updating.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         val update = async(Dispatchers.Default) { engine.updateYtdlp() }
         try {
             assertTrue(withContext(Dispatchers.IO) { updating.await(3, TimeUnit.SECONDS) })
@@ -261,7 +261,7 @@ class EngineTimeoutRecoveryTest {
             onInitialize = { extracting.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
             onUpdate = { updates.incrementAndGet() }
         }
-        val engine = YoutubedlEngine(runtime, EngineLimits(updateMs = 2000, maintenanceWaitMs = 90))
+        val engine = isolatedEngine(runtime, EngineLimits(updateMs = 2000, maintenanceWaitMs = 90))
         val warm = async(Dispatchers.Default) { engine.warmUp() }
         var update: Deferred<EngineUpdateResult>? = null
         try {
@@ -280,7 +280,7 @@ class EngineTimeoutRecoveryTest {
         val updating = CountDownLatch(1); val release = CountDownLatch(1); val executions = AtomicInteger()
         val runtime = Runtime().apply { action = { _, _ -> executions.incrementAndGet(); metadata } }
         runtime.onUpdate = { updating.countDown(); check(release.await(5, TimeUnit.SECONDS)) }
-        val engine = YoutubedlEngine(runtime, EngineLimits(updateMs = 2000, maintenanceWaitMs = 90))
+        val engine = isolatedEngine(runtime, EngineLimits(updateMs = 2000, maintenanceWaitMs = 90))
         val update = async(Dispatchers.Default) { engine.updateYtdlp() }
         val directory = temp.newFolder()
         try {
@@ -305,7 +305,7 @@ class EngineTimeoutRecoveryTest {
             error("process destroyed")
         }
         val events = mutableListOf<EngineEvent>()
-        val result = withTimeout(5000) { YoutubedlEngine(runtime, fast).download(command(), dir, events::add) }
+        val result = withTimeout(5000) { isolatedEngine(runtime, fast).download(command(), dir, events::add) }
         assertEquals(TransferResult.Failure(DownloadError.Network, cause = DownloadFailureCause.STALL), result)
         assertEquals("x", dir.resolve("output.mp4.part").readText())
         assertTrue(runtime.destroys.get() >= 1)
@@ -324,7 +324,7 @@ class EngineTimeoutRecoveryTest {
                 runtime.hang()
             }
             assertEquals(TransferResult.Failure(DownloadError.Network, cause = DownloadFailureCause.STALL),
-                withTimeout(5000) { YoutubedlEngine(runtime, fast).download(command(), dir) {} })
+                withTimeout(5000) { isolatedEngine(runtime, fast).download(command(), dir) {} })
             assertTrue(runtime.destroys.get() >= 1)
         }
     }
@@ -334,7 +334,7 @@ class EngineTimeoutRecoveryTest {
             val runtime = Runtime().apply { action = { _, line -> line(prefix); hang() } }
             val limits = EngineLimits(firstByteMs = 200)
             assertEquals(TransferResult.Failure(DownloadError.Network, cause = DownloadFailureCause.TRANSPORT),
-                withTimeout(3000) { YoutubedlEngine(runtime, limits).download(command(), temp.newFolder()) {} })
+                withTimeout(3000) { isolatedEngine(runtime, limits).download(command(), temp.newFolder()) {} })
             assertTrue(runtime.destroys.get() >= 1)
         }
     }
@@ -352,7 +352,7 @@ class EngineTimeoutRecoveryTest {
                 line(tail); line("nezzel:18:27:35:NA"); Thread.sleep(1600)
                 download(dir)(args, line)
             }
-            assertIs<TransferResult.Success>(withTimeout(20_000) { YoutubedlEngine(runtime, steady).download(command(), dir) {} })
+            assertIs<TransferResult.Success>(withTimeout(20_000) { isolatedEngine(runtime, steady).download(command(), dir) {} })
             assertEquals(0, runtime.destroys.get())
         }
     }
@@ -360,7 +360,7 @@ class EngineTimeoutRecoveryTest {
     @Test fun userCancelDuringATimeoutWindowStaysCancelled() = runBlocking {
         val runtime = Runtime(); val entered = CountDownLatch(1)
         runtime.action = { _, _ -> entered.countDown(); runtime.hang() }
-        val engine = YoutubedlEngine(runtime, EngineLimits(inspectMs = 5000))
+        val engine = isolatedEngine(runtime, EngineLimits(inspectMs = 5000))
         val task = async(Dispatchers.Default) { engine.inspect(source, "inspect") }
         assertTrue(withContext(Dispatchers.IO) { entered.await(3, TimeUnit.SECONDS) })
         engine.cancel("inspect")
@@ -373,10 +373,10 @@ class EngineTimeoutRecoveryTest {
         val updating = java.util.concurrent.atomic.AtomicBoolean()
         runtime.action = { _, _ -> if (updating.get()) executedDuringUpdate.incrementAndGet(); metadata }
         runtime.onUpdate = { updating.set(true); check(release.await(5, TimeUnit.SECONDS)); runtime.versionWorks = false; updating.set(false) }
-        val engine = YoutubedlEngine(runtime, EngineLimits(inspectMs = 300, updateMs = 300, maintenanceWaitMs = 300))
-        assertEquals(EngineUpdateResult.Failure(DownloadError.Network), withTimeout(3000) { engine.updateYtdlp() })
+        val engine = isolatedEngine(runtime, EngineLimits(inspectMs = 300, updateMs = 300, maintenanceWaitMs = 300))
+        assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.TIMEOUT), withTimeout(3000) { engine.updateYtdlp() })
         // A second request joins the same updater; nothing reads or runs the binary meanwhile.
-        assertEquals(EngineUpdateResult.Failure(DownloadError.Network), withTimeout(3000) { engine.updateYtdlp() })
+        assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.TIMEOUT), withTimeout(3000) { engine.updateYtdlp() })
         assertNull(engine.installedVersion())
         assertEquals(InspectResult.Failure(DownloadError.Network), withTimeout(3000) { engine.inspect(source, "during") })
         assertEquals(0, executedDuringUpdate.get()); assertEquals(0, runtime.restores.get())
@@ -390,7 +390,7 @@ class EngineTimeoutRecoveryTest {
     @Test fun hangingSelfTestIsDestroyedAndRolledBackThenTheGateOpens() = runBlocking {
         val runtime = Runtime().apply { action = { _, _ -> metadata } }
         runtime.onUpdate = { runtime.version = "2026.08.19"; runtime.versionHangs = true }
-        val engine = YoutubedlEngine(runtime, EngineLimits(updateMs = 5000, selfTestMs = 300))
+        val engine = isolatedEngine(runtime, EngineLimits(updateMs = 5000, selfTestMs = 300))
         assertEquals(EngineUpdateResult.Failure(DownloadError.Failed, usingBuiltIn = true), withTimeout(4000) { engine.updateYtdlp() })
         assertTrue(runtime.destroys.get() >= 1, "hung --version tree destroyed")
         assertEquals(1, runtime.restores.get())
@@ -426,7 +426,7 @@ class EngineTimeoutRecoveryTest {
             override fun update() = Unit
         }
         val runtime = AndroidYtdlpRuntime(native, { args -> ProcessTree(table, pause = {}) { it.command == args } }, pause = {})
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         val first = async(Dispatchers.Default) { engine.inspect(source, "first") }
         assertTrue(withContext(Dispatchers.IO) { firstRunning.await(3, TimeUnit.SECONDS) })
         val second = async(Dispatchers.Default) { engine.inspect(source, "second") }
@@ -442,7 +442,7 @@ class EngineTimeoutRecoveryTest {
     @Test fun brokenUpdateIsRolledBackToTheBundledYtdlp() = runBlocking {
         val runtime = Runtime()
         runtime.onUpdate = { runtime.version = "2026.08.19"; runtime.versionWorks = false }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         assertEquals("2025.11.12", engine.installedVersion())
         assertEquals(EngineUpdateResult.Failure(DownloadError.Failed, usingBuiltIn = true), engine.updateYtdlp())
         assertEquals(1, runtime.restores.get())
@@ -485,7 +485,7 @@ class EngineTimeoutRecoveryTest {
             override fun destroy(processId: String) = true
             override fun update() = Unit
         }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         assertEquals(InspectResult.Failure(DownloadError.EngineUnavailable), engine.inspect(source, "first"))
         assertFalse(engine.isAvailable)
         fail = false
@@ -506,3 +506,7 @@ class EngineTimeoutRecoveryTest {
         }
     }
 }
+
+/** Own gate and updater per test: the default process-wide [NativeState] lets a test's stranded update or operation leak into the next. */
+internal fun isolatedEngine(runtime: YtdlpRuntime, limits: EngineLimits = EngineLimits()) =
+    YoutubedlEngine(runtime, limits, native = NativeState())
