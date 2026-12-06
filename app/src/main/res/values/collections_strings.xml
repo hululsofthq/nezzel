@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="collections_title">Your collections</string>
+    <string name="collections_open">Collections</string>
+    <string name="collections_back">Back</string>
+    <string name="collections_add_title">Add to collection</string>
+    <string name="collections_add_note">The statuses are saved first, so they stay after WhatsApp removes them</string>
+    <string name="collections_new">New collection</string>
+    <string name="collections_name_hint">Name</string>
+    <string name="collections_create_add">Create and add</string>
+    <string name="collections_name_taken">You already have a collection with this name</string>
+    <plurals name="collections_count">
+        <item quantity="one">%1$s status</item>
+        <item quantity="other">%1$s statuses</item>
+    </plurals>
+    <plurals name="collections_added">
+        <item quantity="one">Added %1$s to “%2$s”</item>
+        <item quantity="other">Added %1$s to “%2$s”</item>
+    </plurals>
+    <string name="collections_add_failed">Could not add to the collection</string>
+    <string name="collections_empty">No collections yet. Make one to keep the statuses of a person or an event together</string>
+    <string name="collections_empty_detail">Nothing here yet. Select statuses and choose Add to collection</string>
+    <string name="collections_card_description">%1$s, %2$s</string>
+    <string name="collections_rename">Rename</string>
+    <string name="collections_rename_save">Save</string>
+    <string name="collections_delete">Delete</string>
+    <string name="collections_delete_confirm">Delete “%1$s”? The saved files stay in your Downloads</string>
+    <string name="collections_delete_yes">Delete collection</string>
+    <string name="collections_cancel">Cancel</string>
+    <string name="collections_remove">Remove from collection</string>
+</resources>

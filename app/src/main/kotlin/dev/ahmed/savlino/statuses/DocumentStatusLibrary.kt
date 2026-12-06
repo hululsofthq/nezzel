@@ -138,6 +138,11 @@ class DocumentStatusLibrary(
         return result
     }
 
+    override suspend fun savedUri(item: StatusItem): Uri? = withContext(io) {
+        val id = try { DocumentsContract.getDocumentId(item.uri) } catch (_: IllegalArgumentException) { return@withContext null }
+        marks.savedUri(id, item.sizeBytes, item.lastModifiedMillis)
+    }
+
     override fun markDone(item: StatusItem) {
         val id = try { DocumentsContract.getDocumentId(item.uri) } catch (_: IllegalArgumentException) { return }
         marks.markDone(id)
@@ -271,6 +276,9 @@ internal class StatusMarks(private val prefs: SharedPreferences) {
 
     fun isSaved(saved: Set<String>, documentId: String, size: Long?, modified: Long?) =
         savedKey(documentId, size, modified)?.let { it in saved } == true
+
+    @Synchronized fun savedUri(documentId: String, size: Long?, modified: Long?): Uri? =
+        savedKey(documentId, size, modified)?.let { savedEntries()[it] }?.let(Uri::parse)
 
     @Synchronized fun markSaved(documentId: String, size: Long?, modified: Long?, uri: Uri) {
         val key = savedKey(documentId, size, modified) ?: return

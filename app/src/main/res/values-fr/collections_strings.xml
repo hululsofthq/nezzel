@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="collections_title">Vos collections</string>
+    <string name="collections_open">Collections</string>
+    <string name="collections_back">Retour</string>
+    <string name="collections_add_title">Ajouter à une collection</string>
+    <string name="collections_add_note">Les statuts sont d’abord enregistrés, ils restent donc quand WhatsApp les retire</string>
+    <string name="collections_new">Nouvelle collection</string>
+    <string name="collections_name_hint">Nom</string>
+    <string name="collections_create_add">Créer et ajouter</string>
+    <string name="collections_name_taken">Vous avez déjà une collection portant ce nom</string>
+    <plurals name="collections_count">
+        <item quantity="one">%1$s statut</item>
+        <item quantity="many">%1$s statuts</item>
+        <item quantity="other">%1$s statuts</item>
+    </plurals>
+    <plurals name="collections_added">
+        <item quantity="one">%1$s ajouté à « %2$s »</item>
+        <item quantity="many">%1$s ajoutés à « %2$s »</item>
+        <item quantity="other">%1$s ajoutés à « %2$s »</item>
+    </plurals>
+    <string name="collections_add_failed">Impossible d’ajouter à la collection</string>
+    <string name="collections_empty">Aucune collection pour l’instant. Créez-en une pour garder ensemble les statuts d’une personne ou d’un événement</string>
+    <string name="collections_empty_detail">Rien ici pour l’instant. Sélectionnez des statuts et choisissez Ajouter à une collection</string>
+    <string name="collections_card_description">%1$s, %2$s</string>
+    <string name="collections_rename">Renommer</string>
+    <string name="collections_rename_save">Enregistrer</string>
+    <string name="collections_delete">Supprimer</string>
+    <string name="collections_delete_confirm">Supprimer « %1$s » ? Les fichiers enregistrés restent dans vos Téléchargements</string>
+    <string name="collections_delete_yes">Supprimer la collection</string>
+    <string name="collections_cancel">Annuler</string>
+    <string name="collections_remove">Retirer de la collection</string>
+</resources>
