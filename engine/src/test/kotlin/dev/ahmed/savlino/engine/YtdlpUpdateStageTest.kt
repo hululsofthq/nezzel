@@ -121,7 +121,7 @@ class YtdlpUpdateStageTest {
     }
 
     @Test fun hashMismatchOrMissingEntryFailsAndKeepsNoFile() = runBlocking {
-        val failed = PreparedUpdate.Failed(EngineUpdateResult.Failure(DownloadError.Failed))
+        val failed = PreparedUpdate.Failed(EngineUpdateResult.Failure(DownloadError.Failed, reason = UpdateFailReason.VERIFY))
         for (sums in listOf("${"0".repeat(64)}  yt-dlp\n", "$sha  yt-dlp.exe\n", "not a sums file")) {
             val cache = temp.newFolder()
             assertEquals(failed, fetcher(github(sums = sums), cache).fetch())
@@ -130,6 +130,32 @@ class YtdlpUpdateStageTest {
         val cache = temp.newFolder()
         assertEquals(failed, fetcher(github(releaseJson = release(sums = null)), cache).fetch())
         assertTrue(cache.listFiles()!!.isEmpty())
+    }
+
+    @Test fun everyFetchFailureCarriesItsReasonAndNoDetail() = runBlocking {
+        fun status(code: Int) = client { chain, _ -> respond(chain, code) }
+        val cases = listOf<Pair<OkHttpClient, UpdateFailReason>>(
+            status(403) to UpdateFailReason.LIMITED, status(429) to UpdateFailReason.LIMITED,
+            status(500) to UpdateFailReason.STATUS, status(404) to UpdateFailReason.STATUS,
+            client { _, _ -> throw java.net.SocketTimeoutException("timeout") } to UpdateFailReason.TIMEOUT,
+            client { _, _ -> throw IOException("reset") } to UpdateFailReason.CONNECT,
+            github(releaseJson = "not json") to UpdateFailReason.VERIFY,
+            github(releaseJson = release(binary = "https://example.org/yt-dlp")) to UpdateFailReason.VERIFY)
+        for ((client, reason) in cases) {
+            val error = assertFailsWith<Exception> { fetcher(client, temp.newFolder()).fetch() }
+            assertEquals(reason, YtdlpReleaseFetcher.reasonOf(error), error.toString())
+        }
+        assertEquals(UpdateFailReason.INSTALL, YtdlpReleaseFetcher.reasonOf(ReleaseFetchException("install")))
+        // Through the engine: the reason survives, the failure stays fixed.
+        val runtime = object : YtdlpRuntime {
+            override val initialization = EngineInitialization()
+            override fun initialize() = Unit
+            override fun execute(args: List<String>, processId: String, line: (String) -> Unit) = "2025.11.12"
+            override fun destroy(processId: String) = true
+            override fun update() = Unit
+            override suspend fun prepareUpdate(): PreparedUpdate = throw ReleaseFetchException("status", UpdateFailReason.LIMITED)
+        }
+        assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.LIMITED), YoutubedlEngine(runtime).updateYtdlp())
     }
 
     @Test fun redirectsOffGithubOrToPlainHttpAreRefused() = runBlocking {
@@ -262,7 +288,7 @@ class YtdlpUpdateStageTest {
             override suspend fun prepareUpdate(): PreparedUpdate = throw ReleaseFetchException("status")
         }
         val engine = YoutubedlEngine(runtime)
-        assertEquals(EngineUpdateResult.Failure(DownloadError.Network), engine.updateYtdlp())
+        assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.STATUS), engine.updateYtdlp())
         assertEquals(0, runtime.installs)
     }
     @Test fun fetchSweepsStaleUpdateFilesOnly() = runBlocking {

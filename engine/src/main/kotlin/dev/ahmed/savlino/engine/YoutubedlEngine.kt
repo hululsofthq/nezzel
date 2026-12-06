@@ -33,8 +33,12 @@ import kotlinx.coroutines.sync.withLock
 sealed interface EngineUpdateResult {
     data class Success(val oldVersion: String, val newVersion: String) : EngineUpdateResult
     /** [usingBuiltIn]: the updated yt-dlp failed its self-test and the bundled one was restored. */
-    data class Failure(val error: DownloadError, val usingBuiltIn: Boolean = false) : EngineUpdateResult
+    data class Failure(val error: DownloadError, val usingBuiltIn: Boolean = false,
+        val reason: UpdateFailReason = UpdateFailReason.INSTALL) : EngineUpdateResult
 }
+
+/** Why a yt-dlp self-update failed; counted by name only, never with URLs, hosts or status numbers. */
+enum class UpdateFailReason { LIMITED, STATUS, TIMEOUT, CONNECT, VERIFY, INSTALL, UNAVAILABLE }
 
 /** Deadlines so a hung inspect, update, self-test, or stalled transfer ends. */
 internal class EngineLimits(val inspectMs: Long = 60_000, val updateMs: Long = 120_000, val stallMs: Long = 45_000,
@@ -966,9 +970,9 @@ class YoutubedlEngine internal constructor(private val runtime: YtdlpRuntime,
      */
     override suspend fun updateYtdlp(): EngineUpdateResult = installYtdlpUpdate(prepareYtdlpUpdate())
     override suspend fun prepareYtdlpUpdate(): PreparedUpdate = try {
-        withTimeoutOrNull(limits.fetchMs) { runtime.prepareUpdate() } ?: networkFailure
+        withTimeoutOrNull(limits.fetchMs) { runtime.prepareUpdate() } ?: networkFailure(UpdateFailReason.TIMEOUT)
     } catch (cancelled: CancellationException) { throw cancelled }
-    catch (_: Exception) { networkFailure } // Fetch errors carry fixed text only; nothing else is kept.
+    catch (error: Exception) { networkFailure(YtdlpReleaseFetcher.reasonOf(error)) } // Fetch errors carry fixed text only; nothing else is kept.
     override suspend fun installYtdlpUpdate(prepared: PreparedUpdate): EngineUpdateResult {
         if (prepared is PreparedUpdate.Failed) return prepared.failure
         var joined = false
@@ -977,13 +981,13 @@ class YoutubedlEngine internal constructor(private val runtime: YtdlpRuntime,
                 ?: updateScope.async { runUpdate(prepared) }.also { native.pendingUpdate = it }
         }
         if (joined) discardYtdlpUpdate(prepared)
-        return withTimeoutOrNull(limits.updateMs) { task.await() } ?: EngineUpdateResult.Failure(DownloadError.Network)
+        return withTimeoutOrNull(limits.updateMs) { task.await() } ?: EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.TIMEOUT)
     }
     override fun discardYtdlpUpdate(prepared: PreparedUpdate) { (prepared as? StagedYtdlp)?.file?.delete() }
-    private val networkFailure get() = PreparedUpdate.Failed(EngineUpdateResult.Failure(DownloadError.Network))
+    private fun networkFailure(reason: UpdateFailReason) = PreparedUpdate.Failed(EngineUpdateResult.Failure(DownloadError.Network, reason = reason))
     private suspend fun runUpdate(prepared: PreparedUpdate): EngineUpdateResult = try {
-        operation("update-${UUID.randomUUID()}", { error, _ -> EngineUpdateResult.Failure(error) }, exclusive = true) { current ->
-            if (!initialize()) return@operation EngineUpdateResult.Failure(DownloadError.EngineUnavailable)
+        operation("update-${UUID.randomUUID()}", { error, _ -> EngineUpdateResult.Failure(error, reason = if (error == DownloadError.EngineUnavailable) UpdateFailReason.UNAVAILABLE else UpdateFailReason.INSTALL) }, exclusive = true) { current ->
+            if (!initialize()) return@operation EngineUpdateResult.Failure(DownloadError.EngineUnavailable, reason = UpdateFailReason.UNAVAILABLE)
             val old = version(current)
             // An updater can replace the binary and then fail; never retain the previous pin.
             runtime.initialization.installedVersion = null

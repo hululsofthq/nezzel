@@ -192,6 +192,7 @@ class EngineMaintenance(context: Context, private val engine: EngineAdapter,
                 if (succeeded) succeeded = prefs.edit().putLong("success", now()).remove(BUILT_IN).commit()
                 else if ((result as? EngineUpdateResult.Failure)?.usingBuiltIn == true) prefs.edit().putBoolean(BUILT_IN, true).commit()
                 onResult(if (succeeded) "engine.update.ok" else "engine.update.failed")
+                if (!succeeded) (result as? EngineUpdateResult.Failure)?.let { onResult("engine.update.failed.${it.reason.name.lowercase()}") }
             } finally {
                 // A failed updater can still replace the binary. Refresh even on cancellation.
                 if (!preemptedNow) withContext(NonCancellable) {
