@@ -139,7 +139,8 @@ class DocumentStatusLibrary(
     }
 
     override suspend fun savedUri(item: StatusItem): Uri? = withContext(io) {
-        marks.savedUri(DocumentsContract.getDocumentId(item.uri), item.sizeBytes, item.lastModifiedMillis)
+        val id = try { DocumentsContract.getDocumentId(item.uri) } catch (_: IllegalArgumentException) { return@withContext null }
+        marks.savedUri(id, item.sizeBytes, item.lastModifiedMillis)
     }
 
     override fun markDone(item: StatusItem) {

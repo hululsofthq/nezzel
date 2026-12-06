@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.util.UUID
 import org.json.JSONArray
@@ -30,38 +31,38 @@ class StatusCollections(private val prefs: SharedPreferences,
     private val now: () -> Long = System::currentTimeMillis,
     private val newId: () -> String = { UUID.randomUUID().toString() }) {
 
-    @Synchronized fun collections(): List<StatusCollection> = read()
+    fun collections(): List<StatusCollection> = synchronized(lock) { read() }
 
-    @Synchronized fun summaries(): List<CollectionSummary> = read().map { CollectionSummary(it.id, it.name, it.entries.size, it.entries.firstOrNull()) }
+    fun summaries(): List<CollectionSummary> = synchronized(lock) { read() }.map { CollectionSummary(it.id, it.name, it.entries.size, it.entries.firstOrNull()) }
 
-    @Synchronized fun get(id: String): StatusCollection? = read().firstOrNull { it.id == id }
+    fun get(id: String): StatusCollection? = synchronized(lock) { read() }.firstOrNull { it.id == id }
 
     /** Blank names are refused (null). A name that already exists (ignoring case) returns that collection instead of a twin. */
-    @Synchronized fun create(name: String): StatusCollection? {
-        val clean = clean(name) ?: return null
+    fun create(name: String): StatusCollection? = synchronized(lock) {
+        val clean = clean(name) ?: return@synchronized null
         val all = read()
-        all.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return it }
+        all.firstOrNull { it.name.equals(clean, ignoreCase = true) }?.let { return@synchronized it }
         val made = StatusCollection(newId(), clean, emptyList())
         write(all + made)
         return made
     }
 
     /** False for a blank name, an unknown id, or a name another collection already has. */
-    @Synchronized fun rename(id: String, name: String): Boolean {
-        val clean = clean(name) ?: return false
+    fun rename(id: String, name: String): Boolean = synchronized(lock) {
+        val clean = clean(name) ?: return@synchronized false
         val all = read()
-        if (all.none { it.id == id } || all.any { it.id != id && it.name.equals(clean, ignoreCase = true) }) return false
+        if (all.none { it.id == id } || all.any { it.id != id && it.name.equals(clean, ignoreCase = true) }) return@synchronized false
         write(all.map { if (it.id == id) it.copy(name = clean) else it })
-        return true
+        true
     }
 
     /** Forgets the group only; the saved files stay in Downloads. */
-    @Synchronized fun delete(id: String) { write(read().filter { it.id != id }) }
+    fun delete(id: String) = synchronized(lock) { write(read().filter { it.id != id }) }
 
     /** Adds saved files; one already there (same status or same saved file) is not added again. Returns how many were new. */
-    @Synchronized fun add(id: String, entries: List<CollectionEntry>): Int {
+    fun add(id: String, entries: List<CollectionEntry>): Int = synchronized(lock) {
         val all = read()
-        val target = all.firstOrNull { it.id == id } ?: return 0
+        val target = all.firstOrNull { it.id == id } ?: return@synchronized 0
         val known = target.entries.toMutableList()
         var added = 0
         for (entry in entries) {
@@ -70,38 +71,47 @@ class StatusCollections(private val prefs: SharedPreferences,
             added++
         }
         if (added > 0) write(all.map { if (it.id == id) it.copy(entries = known) else it })
-        return added
+        added
     }
 
-    @Synchronized fun remove(id: String, savedUri: Uri) {
+    fun remove(id: String, savedUri: Uri) = synchronized(lock) {
         write(read().map { c -> if (c.id == id) c.copy(entries = c.entries.filter { it.uri != savedUri }) else c })
     }
 
     /** Drops entries whose saved file was deleted. One batch lookup over every entry; call off the main thread. Returns how many left. */
-    @Synchronized fun prune(): Int {
+    fun prune(): Int = synchronized(lock) {
         val all = read()
         val uris = all.flatMap { c -> c.entries.map { it.uri } }.distinct()
-        if (uris.isEmpty()) return 0
+        if (uris.isEmpty()) return@synchronized 0
         val alive = present(uris)
         val kept = all.map { c -> c.copy(entries = c.entries.filter { it.uri in alive }) }
         val dropped = all.sumOf { it.entries.size } - kept.sumOf { it.entries.size }
         if (dropped > 0) write(kept)
-        return dropped
+        dropped
     }
 
     private fun clean(name: String): String? = name.trim().replace(Regex("\\s+"), " ").take(MAX_NAME).takeIf { it.isNotEmpty() }
 
-    private fun read(): List<StatusCollection> = try {
-        val array = JSONArray(prefs.getString(KEY, null) ?: "[]")
-        (0 until array.length()).map { i ->
-            val c = array.getJSONObject(i)
-            val items = c.getJSONArray("items")
-            StatusCollection(c.getString("id"), c.getString("name"), (0 until items.length()).map { j ->
-                val e = items.getJSONObject(j)
-                CollectionEntry(e.getString("key"), Uri.parse(e.getString("uri")), e.getBoolean("video"), e.getString("mime"), e.optLong("at"))
-            })
+    private fun read(): List<StatusCollection> {
+        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        val array = try { JSONArray(raw) } catch (_: org.json.JSONException) {
+            // Unreadable as a whole: keep the raw text aside so the next write can't destroy it.
+            if (!prefs.contains(BACKUP)) prefs.edit().putString(BACKUP, raw).commit()
+            return emptyList()
         }
-    } catch (_: org.json.JSONException) { emptyList() }
+        return (0 until array.length()).mapNotNull { i ->
+            try {
+                val c = array.getJSONObject(i)
+                val items = c.getJSONArray("items")
+                StatusCollection(c.getString("id"), c.getString("name"), (0 until items.length()).mapNotNull { j ->
+                    try {
+                        val e = items.getJSONObject(j)
+                        CollectionEntry(e.getString("key"), Uri.parse(e.getString("uri")), e.getBoolean("video"), e.getString("mime"), e.optLong("at"))
+                    } catch (_: org.json.JSONException) { null }
+                })
+            } catch (_: org.json.JSONException) { null }
+        }
+    }
 
     private fun write(all: List<StatusCollection>) {
         val array = JSONArray()
@@ -114,6 +124,9 @@ class StatusCollections(private val prefs: SharedPreferences,
 
     companion object {
         private const val KEY = "collections"
+        private const val BACKUP = "collections-unreadable"
+        /** One lock for every instance over the same prefs file: create(context) hands out a new object per caller. */
+        private val lock = Any()
         const val MAX_NAME = 40
 
         fun create(context: Context): StatusCollections {
@@ -123,31 +136,41 @@ class StatusCollections(private val prefs: SharedPreferences,
         }
 
         /**
-         * Downloads rows go in one query by numeric id; other providers one cheap query each. Only a clean "no row" proves a
-         * deletion: a thrown error (permission, provider away) keeps the entry.
+         * Only a clean "no row" proves a deletion. Downloads rows (primary volume) go in one query by numeric id; saves in a chosen
+         * folder (tree documents) mirror StatusMarks.saved, including the folder-root check, so an unplugged card is never "deleted".
+         * Anything else, and every error, keeps the entry.
          */
         internal fun existing(resolver: ContentResolver, uris: List<Uri>): Set<Uri> {
             val rows = uris.mapNotNull { uri ->
-                if (uri.authority == MediaStore.AUTHORITY && uri.pathSegments.size == 3 && uri.pathSegments[1] == "downloads")
-                    uri.lastPathSegment?.toLongOrNull()?.let { uri to it } else null
-            }
-            val batched = rows.map { it.first }.toSet()
+                if (uri.authority == MediaStore.AUTHORITY && uri.pathSegments.size == 3 && uri.pathSegments[0] == MediaStore.VOLUME_EXTERNAL_PRIMARY &&
+                    uri.pathSegments[1] == "downloads") uri.lastPathSegment?.toLongOrNull()?.let { uri to it } else null
+            }.toMap()
             val found = if (rows.isEmpty()) null else try {
-                resolver.query(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL),
-                    arrayOf(MediaStore.MediaColumns._ID),
-                    "${MediaStore.MediaColumns._ID} IN (${rows.map { it.second }.distinct().joinToString(",")})", null, null)
+                resolver.query(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns._ID} IN (${rows.values.distinct().joinToString(",")})", null, null)
                     ?.use { c -> buildSet<Long> { while (c.moveToNext()) add(c.getLong(0)) } }
             } catch (_: Exception) { null }
-            val alive = HashSet<Uri>()
-            for (uri in uris) {
-                val id = rows.firstOrNull { it.first == uri }?.second
-                alive += uri.takeIf {
-                    if (uri in batched) found == null || id in found
-                    else try { resolver.query(uri, arrayOf("_id"), null, null, null)?.use { c -> c.moveToFirst() } ?: false }
-                        catch (_: SecurityException) { true } catch (_: java.io.FileNotFoundException) { false } catch (_: Exception) { true }
-                } ?: continue
+            return uris.filterTo(HashSet()) { uri ->
+                val id = rows[uri]
+                when {
+                    id != null -> found == null || id in found
+                    DocumentsContract.isTreeUri(uri) -> !treeDocumentMissing(resolver, uri)
+                    else -> true
+                }
             }
-            return alive
+        }
+
+        private fun treeDocumentMissing(resolver: ContentResolver, uri: Uri): Boolean {
+            val missing = try {
+                // DocumentsProvider.query turns FileNotFoundException into a null cursor.
+                resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), android.os.Bundle.EMPTY, null)?.use { !it.moveToFirst() } ?: true
+            } catch (_: java.io.FileNotFoundException) { true } catch (_: Exception) { false }
+            if (!missing) return false
+            // An offline volume can look the same: only a live folder root proves the file itself is gone.
+            val root = try { DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri)) } catch (_: Exception) { return false }
+            return try {
+                resolver.query(root, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), android.os.Bundle.EMPTY, null)?.use { it.moveToFirst() } == true
+            } catch (_: Exception) { false }
         }
     }
 }

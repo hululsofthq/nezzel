@@ -56,6 +56,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -66,10 +67,12 @@ class CollectionsModel(private val store: StatusCollections, private val scope: 
     private val io: CoroutineDispatcher = Dispatchers.IO) {
     var collections by mutableStateOf<List<StatusCollection>>(emptyList()); private set
     var loaded by mutableStateOf(false); private set
+    // One job at a time: a slow refresh must not overwrite what a later change wrote.
+    private val turn = kotlinx.coroutines.sync.Mutex()
     val summaries: List<CollectionSummary> get() = collections.map { CollectionSummary(it.id, it.name, it.entries.size, it.entries.firstOrNull()) }
 
     /** Prunes deleted files, then reads. Call when the screen or sheet opens. */
-    fun refresh() { scope.launch { reload(prune = true) } }
+    fun refresh() { scope.launch { turn.withLock { reload(prune = true) } } }
 
     private suspend fun reload(prune: Boolean) {
         collections = withContext(io) { if (prune) store.prune(); store.collections() }
@@ -78,13 +81,13 @@ class CollectionsModel(private val store: StatusCollections, private val scope: 
 
     /** Creates (or finds the same name) and returns its id through [done]; null for a blank name. */
     fun create(name: String, done: (String?) -> Unit = {}) {
-        scope.launch { val made = withContext(io) { store.create(name) }; reload(false); done(made?.id) }
+        scope.launch { val made = turn.withLock { withContext(io) { store.create(name) }.also { reload(false) } }; done(made?.id) }
     }
     fun rename(id: String, name: String, done: (Boolean) -> Unit = {}) {
-        scope.launch { val ok = withContext(io) { store.rename(id, name) }; reload(false); done(ok) }
+        scope.launch { val ok = turn.withLock { withContext(io) { store.rename(id, name) }.also { reload(false) } }; done(ok) }
     }
-    fun delete(id: String) { scope.launch { withContext(io) { store.delete(id) }; reload(false) } }
-    fun remove(id: String, entry: CollectionEntry) { scope.launch { withContext(io) { store.remove(id, entry.uri) }; reload(false) } }
+    fun delete(id: String) { scope.launch { turn.withLock { withContext(io) { store.delete(id) }; reload(false) } } }
+    fun remove(id: String, entry: CollectionEntry) { scope.launch { turn.withLock { withContext(io) { store.remove(id, entry.uri) }; reload(false) } } }
 }
 
 @Composable
@@ -113,13 +116,12 @@ fun AddToCollectionSheet(model: CollectionsModel, onPick: (String) -> Unit, onDi
 fun AddToCollectionContent(model: CollectionsModel, onPick: (String) -> Unit) {
     val summaries = model.summaries
     var name by rememberSaveable { mutableStateOf("") }
-    var taken by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     fun createAndPick() {
-        val typed = name.trim()
-        if (typed.isEmpty()) return
-        // A name that exists is not a second collection: the status goes into the one already there.
-        taken = summaries.any { it.name.equals(typed, ignoreCase = true) }
-        model.create(typed) { id -> if (id != null) onPick(id) }
+        if (busy || name.isBlank()) return
+        busy = true
+        // A name that exists is not a second collection: the store hands back the one already there and the status goes into it.
+        model.create(name) { id -> if (id != null) onPick(id) else busy = false }
     }
     LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().testTag("collections_sheet"),
         contentPadding = PaddingValues(horizontal = Space.l, vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
@@ -132,8 +134,9 @@ fun AddToCollectionContent(model: CollectionsModel, onPick: (String) -> Unit) {
         }
         items(summaries, key = { it.id }) { c ->
             val count = pluralStringResource(R.plurals.collections_count, c.count, c.count)
+            val rowLabel = stringResource(R.string.collections_card_description, c.name, count)
             Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { onPick(c.id) }
-                .semantics(mergeDescendants = true) {}.testTag("collection-row").padding(horizontal = Space.s),
+                .testTag("collection-row").clearAndSetSemantics { contentDescription = rowLabel; role = Role.Button; onClick { onPick(c.id); true } }.padding(horizontal = Space.s),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
                 CollectionCover(c.cover, c.name, Modifier.size(40.dp))
                 Column(Modifier.weight(1f)) {
@@ -146,12 +149,11 @@ fun AddToCollectionContent(model: CollectionsModel, onPick: (String) -> Unit) {
             Column(Modifier.padding(top = Space.s), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                 Text(stringResource(R.string.collections_new), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                    OutlinedTextField(name, { name = it.take(StatusCollections.MAX_NAME); taken = false }, Modifier.weight(1f).heightIn(min = 56.dp).testTag("collection-name"),
+                    OutlinedTextField(name, { name = it.take(StatusCollections.MAX_NAME) }, Modifier.weight(1f).heightIn(min = 56.dp).testTag("collection-name"),
                         label = { Text(stringResource(R.string.collections_name_hint)) }, singleLine = true,
-                        isError = taken, supportingText = if (taken) ({ Text(stringResource(R.string.collections_name_taken)) }) else null,
                         textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { createAndPick() }))
-                    Button(::createAndPick, Modifier.heightIn(min = 48.dp).testTag("collection-create"), enabled = name.isNotBlank()) {
+                    Button(::createAndPick, Modifier.heightIn(min = 48.dp).testTag("collection-create"), enabled = name.isNotBlank() && !busy) {
                         Text(stringResource(R.string.collections_create_add), maxLines = 2)
                     }
                 }
@@ -165,7 +167,7 @@ private fun CollectionCover(entry: CollectionEntry?, name: String, modifier: Mod
     val bitmap = entry?.let { rememberMediaThumbnail(it.uri, if (it.isVideo) ThumbnailKind.VIDEO else ThumbnailKind.IMAGE, 320) }
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
         if (bitmap != null) Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text(name.take(1).uppercase(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        else Text(name.codePoints().findFirst().let { if (it.isPresent) String(Character.toChars(it.asInt)).uppercase() else "" }, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
     }
 }
 
@@ -210,7 +212,7 @@ private fun CollectionsGrid(model: CollectionsModel, onOpen: (String) -> Unit) {
             val count = pluralStringResource(R.plurals.collections_count, c.count, c.count)
             val label = stringResource(R.string.collections_card_description, c.name, count)
             Column(Modifier.clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button) { onOpen(c.id) }
-                .semantics(mergeDescendants = true) { contentDescription = label }.testTag("collection-card").padding(bottom = Space.s)) {
+                .testTag("collection-card").clearAndSetSemantics { contentDescription = label; role = Role.Button; onClick { onOpen(c.id); true } }.padding(bottom = Space.s)) {
                 CollectionCover(c.cover, c.name, Modifier.fillMaxWidth().aspectRatio(1f))
                 Text(NezzelFormat.firstStrong(c.name), Modifier.padding(top = Space.s, start = Space.xs, end = Space.xs),
                     style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -230,6 +232,10 @@ private fun CollectionDetail(model: CollectionsModel, collection: StatusCollecti
     val entries = collection.entries
     val pages = remember(entries) { entries.map { ViewerItem(it.uri, it.isVideo, it.mimeType) } }
     fun launch(intent: Intent) = try { context.startActivity(intent) } catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
+    // Back while renaming or confirming a delete cancels that first.
+    BackHandler(editing != Editing.None) { editing = Editing.None }
+    // The last file was removed from the open viewer: nothing left to show.
+    LaunchedEffect(entries.isEmpty()) { if (entries.isEmpty()) viewing = null }
     Column(Modifier.fillMaxSize()) {
         when (editing) {
             Editing.None -> Row(Modifier.fillMaxWidth().padding(horizontal = Space.l), horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
@@ -243,7 +249,7 @@ private fun CollectionDetail(model: CollectionsModel, collection: StatusCollecti
             }
             Editing.Rename -> RenameRow(model, collection) { editing = Editing.None }
             Editing.Delete -> Column(Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s).testTag("collection-delete-confirm"), verticalArrangement = Arrangement.spacedBy(Space.s)) {
-                Text(stringResource(R.string.collections_delete_confirm, collection.name), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.collections_delete_confirm, NezzelFormat.firstStrong(collection.name)), style = MaterialTheme.typography.bodyMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     Button({ model.delete(collection.id) }, Modifier.heightIn(min = 48.dp).testTag("collection-delete-yes"),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError)) {
@@ -264,7 +270,8 @@ private fun CollectionDetail(model: CollectionsModel, collection: StatusCollecti
                 val bitmap = rememberMediaThumbnail(entry.uri, if (entry.isVideo) ThumbnailKind.VIDEO else ThumbnailKind.IMAGE, 320)
                 val label = stringResource(R.string.statuses_preview)
                 Box(Modifier.aspectRatio(1f).clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .clickable(role = Role.Button, onClickLabel = label) { viewing = entry.uri.toString() }.testTag("collection-item")) {
+                    .clickable(role = Role.Button, onClickLabel = label) { viewing = entry.uri.toString() }.testTag("collection-item")
+                    .semantics { contentDescription = label }) {
                     if (bitmap != null) Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     if (entry.isVideo) Icon(Icons.Default.PlayArrow, null, Modifier.align(Alignment.BottomStart).padding(Space.xs).size(20.dp), tint = Color.White)
                 }

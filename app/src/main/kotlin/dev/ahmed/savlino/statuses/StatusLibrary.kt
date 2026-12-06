@@ -2,6 +2,8 @@ package dev.ahmed.savlino.statuses
 
 import android.content.Intent
 import android.net.Uri
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.ahmed.savlino.usage.UsageKeys
 
 /** An installed WhatsApp-family app; the label and icon come from PackageManager. */
@@ -84,12 +86,18 @@ data class CollectionAdd(val added: Int, val alreadyThere: Int, val failed: Int)
  * one reuses its copy. Membership is recorded only for files that exist; no extra copy is made.
  */
 suspend fun StatusCollections.addStatuses(id: String, items: List<StatusItem>, library: StatusLibrary): CollectionAdd {
-    var added = 0; var there = 0; var failed = 0
+    val have = withContext(Dispatchers.IO) { get(id) } ?: return CollectionAdd(0, 0, items.distinctBy { it.uri }.size)
+    val known = have.entries.map { it.statusKey }.toSet()
+    var there = 0; var failed = 0
+    val fresh = ArrayList<CollectionEntry>()
     for (item in items.distinctBy { it.uri }) {
-        val uri = (if (item.saved) library.savedUri(item) else null)
-            ?: (library.saveOne(item) as? StatusSaveResult.Saved)?.uri
+        val key = item.uri.toString()
+        if (key in known) { there++; continue }
+        // A copy Nezzel already saved is reused: saving again would duplicate the file.
+        val uri = library.savedUri(item) ?: (library.saveOne(item) as? StatusSaveResult.Saved)?.uri
         if (uri == null) { failed++; continue }
-        if (add(id, listOf(CollectionEntry(item.uri.toString(), uri, item.isVideo, item.mimeType))) > 0) added++ else there++
+        fresh += CollectionEntry(key, uri, item.isVideo, item.mimeType)
     }
-    return CollectionAdd(added, there, failed)
+    val added = if (fresh.isEmpty()) 0 else withContext(Dispatchers.IO) { add(id, fresh) }
+    return CollectionAdd(added, there + fresh.size - added, failed)
 }
