@@ -62,20 +62,23 @@ open class NezzelApplication : Application(), Configuration.Provider {
     val statusArchive by lazy {
         dev.ahmed.savlino.statuses.StatusArchive(java.io.File(filesDir, "status-archive"), { contentResolver.openInputStream(it) }, {
             dev.ahmed.savlino.statuses.ArchiveSettings(preferences.statusArchive, preferences.statusArchiveDays,
-                preferences.statusArchiveCapMb * 1024L * 1024L)
+                preferences.statusArchiveCapMb * 1_000_000L)
         })
     }
-    /** On starts the daily trim; off stops it, and [deleteArchive] also removes the copies. Never starts copying by itself. */
+    /** On starts the daily trim; off with [deleteArchive] removes the copies, off without it keeps them (they still expire). Never starts copying by itself. */
     fun chooseStatusArchive(on: Boolean, deleteArchive: Boolean = true) {
         preferences.statusArchive = on
-        scheduleArchiveTrim()
-        if (!on && deleteArchive) scope.launch { statusArchive.clear() }
+        scope.launch {
+            if (!on && deleteArchive) statusArchive.clear()
+            scheduleArchiveTrim()
+        }
     }
     /** A smaller window or cap applies at once, not at the next daily run. */
     fun statusArchiveChanged() { scope.launch { statusArchive.trim() } }
-    private fun scheduleArchiveTrim() {
+    /** The daily trim runs while the archive is on or any copy is left; it cancels itself once an off archive is empty. */
+    internal fun scheduleArchiveTrim() {
         val work = androidx.work.WorkManager.getInstance(this)
-        if (!preferences.statusArchive) { work.cancelUniqueWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK); return }
+        if (!preferences.statusArchive && statusArchive.usedBytes() == 0L) { work.cancelUniqueWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK); return }
         work.enqueueUniquePeriodicWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK, androidx.work.ExistingPeriodicWorkPolicy.KEEP,
             androidx.work.PeriodicWorkRequestBuilder<dev.ahmed.savlino.statuses.StatusArchiveTrimWorker>(1, java.util.concurrent.TimeUnit.DAYS)
                 .setConstraints(androidx.work.Constraints.Builder().setRequiresBatteryNotLow(true).build()).build())
@@ -138,7 +141,7 @@ open class NezzelApplication : Application(), Configuration.Provider {
             catch (_: Exception) { /* Inspection owns the localized failure/retry; no raw diagnostics. */ }
         }
         scope.launch { media.saver.sweep() }
-        if (preferences.statusArchive) scope.launch { scheduleArchiveTrim() }
+        scope.launch { statusArchive.trim(); scheduleArchiveTrim() }
     }
     private fun batchConnectivity() = Connectivity.get(this).state.map { it.validated }.distinctUntilChanged()
 

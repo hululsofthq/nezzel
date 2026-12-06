@@ -42,8 +42,10 @@ class StatusArchiveTest {
     @Test fun offByDefaultAndNeverEnabledByUpdates() {
         val prefs = AppPreferences(RuntimeEnvironment.getApplication())
         assertFalse(prefs.statusArchive); assertEquals(3, prefs.statusArchiveDays); assertEquals(500, prefs.statusArchiveCapMb)
-        prefs.statusArchiveDays = 5; prefs.statusArchiveCapMb = 7
+        prefs.statusArchiveDays = 5; prefs.statusArchiveCapMb = 1024
         assertEquals(3, prefs.statusArchiveDays); assertEquals(500, prefs.statusArchiveCapMb)
+        prefs.statusArchiveCapMb = 1000
+        assertEquals(1000, prefs.statusArchiveCapMb)  // caps are decimal MB, the same unit the screen shows
         settings = settings.copy(enabled = false)
         assertEquals(0, runBlocking { archive.copy(listOf(status("a.jpg", 10))) })
         assertEquals(0L, archive.usedBytes()); assertFalse(root.exists())
@@ -93,7 +95,7 @@ class StatusArchiveTest {
         settings = settings.copy(capBytes = 250)
         val items = listOf(status("1.jpg", 100, clock - 40), status("2.jpg", 100, clock - 30), status("3.jpg", 100, clock - 20), status("4.jpg", 60, clock - 10))
         archive.copy(items)
-        // 360 bytes copied, cap 250: drops 1 (260 left, still over) then 2 (160).
+        // Newest first: 4 and 3 fit (160); 2 would need room only older files... none older kept, so 2 and 1 are skipped.
         assertEquals(160L, archive.usedBytes())
         assertEquals(listOf(clock - 10, clock - 20), archive.list().map { it.lastModifiedMillis })
         settings = settings.copy(capBytes = 160); archive.trim()
@@ -147,5 +149,56 @@ class StatusArchiveTest {
         assertEquals(0L, archive.usedBytes())
         archive.trim()
         assertFalse(File(dir, "1-2-abc.jpg.tmp").exists())
+    }
+
+    @Test fun diskNeverPassesTheCapDuringACopyAndASecondPassAddsNothing() = runBlocking {
+        settings = settings.copy(capBytes = 100)
+        var peak = 0L
+        val watching = StatusArchive(root, { uri ->
+            object : FileInputStream(File(uri.path!!)) {
+                override fun read(b: ByteArray): Int = super.read(b).also {
+                    peak = maxOf(peak, root.walkTopDown().filter(File::isFile).sumOf(File::length))
+                }
+            }
+        }, { settings }, { free }, { clock })
+        val items = (1..5).map { status("p$it.jpg", 60, clock - 100L * (6 - it)) }
+        watching.copy(items)
+        assertTrue("peak $peak", peak <= 100)
+        assertEquals(60L, watching.usedBytes())
+        assertEquals(listOf(clock - 100), watching.list().map { it.lastModifiedMillis })  // the newest kept
+        assertEquals(0, watching.copy(items))
+        assertEquals(60L, watching.usedBytes())
+    }
+
+    @Test fun aNewerStatusEvictsAnOlderOneButNeverTheReverse() = runBlocking {
+        settings = settings.copy(capBytes = 100)
+        val older = status("o.jpg", 60, clock - 20); val newer = status("n.jpg", 60, clock - 10)
+        assertEquals(1, archive.copy(listOf(older)))
+        assertEquals(1, archive.copy(listOf(newer)))
+        assertEquals(listOf(clock - 10), archive.list().map { it.lastModifiedMillis })
+        assertEquals(0, archive.copy(listOf(older)))
+        assertEquals(60L, archive.usedBytes())
+    }
+
+    @Test fun clearOrTurningOffDuringABatchLeavesNothing() = runBlocking {
+        var archiveRef: StatusArchive? = null
+        var calls = 0
+        val clearing = StatusArchive(root, { uri -> if (calls++ == 0) archiveRef!!.clear(); File(uri.path!!).inputStream() },
+            { settings }, { free }, { clock })
+        archiveRef = clearing
+        val a = status("a.jpg", 10, clock - 1)
+        // The in-flight copy (a) is refused after the clear; the next item (b) is a normal new copy.
+        assertEquals(1, clearing.copy(listOf(a, status("b.jpg", 10, clock - 2))))
+        assertFalse(clearing.isArchived(a)); assertEquals(10L, clearing.usedBytes())
+        clearing.clear()
+        var flips = 0
+        val turningOff = StatusArchive(root, { uri -> if (flips++ == 0) settings = settings.copy(enabled = false); File(uri.path!!).inputStream() },
+            { settings }, { free }, { clock })
+        assertEquals(0, turningOff.copy(listOf(status("c.jpg", 10, clock - 1), status("d.jpg", 10, clock - 2))))
+        assertEquals(0L, turningOff.usedBytes()); assertFalse(root.walkTopDown().any { it.isFile || (it.isDirectory && it != root) })
+    }
+
+    @Test fun packageFolderNamesCannotEscape() {
+        assertEquals("app", StatusArchive.safe("..")); assertEquals("app", StatusArchive.safe("/")); assertEquals("com.whatsapp.w4b", StatusArchive.safe("com.whatsapp.w4b"))
     }
 }

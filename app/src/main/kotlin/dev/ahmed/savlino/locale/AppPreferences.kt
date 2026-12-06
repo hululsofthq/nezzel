@@ -17,7 +17,7 @@ fun ThemePref.isDark(systemDark: Boolean): Boolean = when (this) {
 }
 
 val ARCHIVE_DAYS = listOf(1, 3, 7)
-val ARCHIVE_CAPS_MB = listOf(500, 1024, 2048)
+val ARCHIVE_CAPS_MB = listOf(500, 1000, 2000)
 
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("nezzel", Context.MODE_PRIVATE)

@@ -38,7 +38,7 @@ internal fun StatusArchiveSettings(app: NezzelApplication, language: String) {
     SettingsGroup(stringResource(R.string.archive_heading)) {
         SwitchSetting(stringResource(R.string.archive_switch), stringResource(R.string.archive_help), on, R.drawable.ic_ms_history) { value ->
             if (value) { on = true; app.chooseStatusArchive(true) }
-            else if ((used ?: 0) > 0) askOff = true
+            else if ((used ?: 1) > 0) askOff = true
             else { on = false; app.chooseStatusArchive(false) }
         }
         if (askOff) InlineAsk(stringResource(R.string.archive_off_ask), stringResource(R.string.archive_delete), stringResource(R.string.archive_off_keep),

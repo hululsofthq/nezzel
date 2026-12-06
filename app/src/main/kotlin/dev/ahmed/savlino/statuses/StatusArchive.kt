@@ -7,6 +7,8 @@ import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** What the person chose; read fresh on every call so a Settings change applies at once. */
 data class ArchiveSettings(val enabled: Boolean, val days: Int, val capBytes: Long)
@@ -33,27 +35,51 @@ class StatusArchive(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Any()
+    private val copyLock = Mutex()
+    /** Bumped by [clear]: a copy that started before it never lands. */
+    private var generation = 0
 
-    /** Copies items not yet archived. Skips everything when off, on low device space, or for items already past the keep window. Returns files added. */
-    suspend fun copy(items: List<StatusItem>): Int {
-        val config = settings()
-        if (!config.enabled) return 0
+    /**
+     * Copies items not yet archived, newest status first within the cap: room is reserved before each copy (older kept files are evicted
+     * only for a newer status; an item that cannot fit is skipped), so disk never passes the cap, temp file included, and an item left out
+     * by the cap is not re-copied on the next scan. Skips everything when off, on low device space, or for items past the keep window.
+     * Turning off or [clear] during a batch stops it. Returns files added.
+     */
+    suspend fun copy(items: List<StatusItem>): Int = copyLock.withLock {
         var added = 0
         try {
-            val cutoff = cutoff(config)
-            for (item in items) {
+            for (item in items.sortedByDescending { it.lastModifiedMillis ?: Long.MAX_VALUE }) {
                 currentCoroutineContext().ensureActive()
+                val config = settings()
+                if (!config.enabled) break
                 if (item.archived) continue
-                if (item.lastModifiedMillis != null && item.lastModifiedMillis < cutoff) continue
+                if (item.lastModifiedMillis != null && item.lastModifiedMillis < cutoff(config)) continue
                 if (deviceFreeBytes() < MIN_FREE_BYTES) break
                 val target = fileFor(item)
-                if (target.exists()) continue
-                if (copyOne(item, target, config)) added++
+                val reserved = synchronized(lock) {
+                    if (target.exists()) null else reserve(item, config)?.let { room -> generation to room }
+                } ?: continue
+                if (copyOne(item, target, reserved.second, reserved.first)) added++
             }
-            trim()
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { }
-        return added
+        added
+    }
+
+    /** Under [lock]: evicts older files until the item fits and returns the bytes it may use, or null when it cannot fit. */
+    private fun reserve(item: StatusItem, config: ArchiveSettings): Long? {
+        val size = item.sizeBytes ?: 0L
+        val time = item.lastModifiedMillis ?: now()
+        val kept = files().sortedWith(compareBy({ it.lastModified() }, { it.name })).toMutableList()
+        var total = kept.sumOf { it.length() }
+        while (total + size > config.capBytes) {
+            val oldest = kept.firstOrNull() ?: return null
+            if (oldest.lastModified() >= time) return null
+            kept.removeAt(0)
+            val length = oldest.length()
+            if (oldest.delete()) total -= length
+        }
+        return config.capBytes - total
     }
 
     /** Deletes files older than the keep window, then the oldest until the cap holds. Runs even when the archive is off (cleanup of what is left). */
@@ -85,7 +111,7 @@ class StatusArchive(
 
     /** Deletes everything archived. */
     fun clear() {
-        runCatching { synchronized(lock) { root.deleteRecursively() } }
+        runCatching { synchronized(lock) { generation++; root.deleteRecursively() } }
     }
 
     /** Archived items, newest first. */
@@ -111,12 +137,11 @@ class StatusArchive(
     /** True when this live item already has an archived copy: the tab drops that archived twin and shows only archived items that are no longer live. */
     fun isArchived(live: StatusItem): Boolean = runCatching { fileFor(live).exists() }.getOrDefault(false)
 
-    private fun copyOne(item: StatusItem, target: File, config: ArchiveSettings): Boolean {
+    private fun copyOne(item: StatusItem, target: File, room: Long, started: Int): Boolean {
         val dir = target.parentFile ?: return false
         val temp = File(dir, target.name + TEMP)
         try {
-            val limit = config.capBytes
-            if ((item.sizeBytes ?: 0L) > limit) return false
+            if ((item.sizeBytes ?: 0L) > room) return false
             dir.mkdirs()
             var written = 0L
             val input = open(item.uri) ?: return false
@@ -127,16 +152,18 @@ class StatusArchive(
                         val n = source.read(buffer)
                         if (n < 0) break
                         written += n
-                        // A provider that lies about the size cannot push one file past the cap.
-                        if (written > limit) { temp.delete(); return false }
+                        // A provider that lies about the size cannot push the archive past its cap.
+                        if (written > room) { temp.delete(); return false }
                         out.write(buffer, 0, n)
                     }
                 }
             }
             if (written == 0L || (item.sizeBytes != null && item.sizeBytes != written)) { temp.delete(); return false }
             temp.setLastModified(item.lastModifiedMillis ?: now())
-            if (!temp.renameTo(target)) { temp.delete(); return false }
-            return true
+            // Off or cleared meanwhile: nothing lands, and no folder is left behind.
+            return synchronized(lock) {
+                if (generation != started || !settings().enabled || !temp.renameTo(target)) { temp.delete(); pruneEmptyDirs(); false } else true
+            }
         } catch (cancelled: CancellationException) { temp.delete(); throw cancelled }
         catch (_: Exception) { temp.delete(); return false }
     }
@@ -167,7 +194,7 @@ class StatusArchive(
         private const val TEMP = ".tmp"
         private val VIDEO_EXTENSIONS = setOf("mp4", "3gp", "mkv", "webm")
 
-        internal fun safe(name: String) = name.filter { it.isLetterOrDigit() || it == '.' || it == '_' }.ifEmpty { "app" }
+        internal fun safe(name: String) = name.filter { it.isLetterOrDigit() || it == '.' || it == '_' }.takeIf { it.any { c -> c != '.' } } ?: "app"
 
         private fun hash(uri: Uri): String {
             // The key is the status's file name; the uri's last segment carries it for document and file uris alike.
