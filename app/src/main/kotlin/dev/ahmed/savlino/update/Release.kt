@@ -21,6 +21,8 @@ class Release(val version: String, val code: Long, val name: String, val size: L
         const val SITE = "nezzel.hululsoft.mr"
         /** The site counts requests per path, then redirects to [MANIFEST_ASSET]; the path carries the versionCode only. */
         fun manifest(versionCode: Int) = "https://$SITE/update/$versionCode"
+        /** Our site serves the manifest's APK from its own storage; the app tries it first, then the GitHub asset. */
+        const val SITE_APK = "https://$SITE/download?src=app-update"
         const val BODY_CAP = 256 * 1024
         const val MANIFEST_CAP = 64 * 1024
         private val semver = Regex("v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?")
