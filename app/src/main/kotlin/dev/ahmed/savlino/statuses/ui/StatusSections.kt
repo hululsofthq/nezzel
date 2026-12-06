@@ -73,7 +73,7 @@ private fun mergeHours(sections: List<StatusSection>): List<StatusSection> {
         val last = merged.lastOrNull()
         val open = last?.time as? SectionTime.TodayHours
         if (time != null && open != null && last.items.size < BLOCK_ITEMS &&
-            section.items.size <= BUSY_HOUR && open.until - time.from <= BLOCK_HOURS) {
+            section.items.size <= BUSY_HOUR && (open.until - time.from) in 1..BLOCK_HOURS) {
             val span = SectionTime.TodayHours(time.from, open.until)
             merged[merged.lastIndex] = StatusSection("h${span.from}-${span.until}", span, last.items + section.items)
         } else merged += section
@@ -124,6 +124,8 @@ fun newestTime(items: List<StatusItem>): Long? = items.mapNotNull { it.lastModif
 fun fastScrollIndex(fraction: Float, total: Int, visible: Int): Int {
     val scrollable = total - visible
     if (scrollable <= 0) return 0
+    // The thumb at the bottom is the last row, so it always reaches the end whatever the headers do to [visible].
+    if (fraction >= 1f) return total - 1
     return Math.round(fraction.coerceIn(0f, 1f) * scrollable).coerceIn(0, scrollable)
 }
 

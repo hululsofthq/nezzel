@@ -409,15 +409,30 @@ class StatusesStateTest {
             SectionTime.Day(java.time.LocalDate.of(2026, 12, 4), yesterday = false) to 1), shape(hour(21, 1) + older))
     }
 
+    @Test fun hoursOutOfOrderNeverMakeAnInvertedBlock() {
+        val zone = java.time.ZoneId.of("UTC")
+        val now = java.time.Instant.parse("2026-12-06T20:00:00Z").toEpochMilli()
+        val sections = statusSections(listOf(at(1, "2026-12-06T15:10:00Z"), at(2, "2026-12-06T17:10:00Z")), now, zone)
+        assertTrue(sections.map { it.time }.filterIsInstance<SectionTime.TodayHours>().all { it.from < it.until })
+    }
+
+    @Test fun nextUnsavedWrapsAndSkipsSavedAndPending() {
+        val items = listOf(item(1, false, saved = true), item(2, false), item(3, false, saved = true), item(4, false))
+        assertEquals(items[1], nextUnsaved(items, items[0].uri, emptySet()))
+        assertEquals(items[3], nextUnsaved(items, items[0].uri, setOf(items[1].uri)))
+        assertEquals("wraps past the end", items[1], nextUnsaved(items, items[3].uri, emptySet()))
+        assertNull(nextUnsaved(items, items[0].uri, setOf(items[1].uri, items[3].uri)))
+    }
+
     @Test fun fastScrollerThumbAndDragShareOneMapping() {
         val total = 400; val visible = 12
-        for (first in listOf(0, 1, 97, 200, 387, 388)) {
+        for (first in listOf(0, 1, 97, 200, 387)) {
             val fraction = fastScrollFraction(first, total, visible)
             assertEquals("a thumb at row $first drags back to row $first", first.coerceAtMost(total - visible),
                 fastScrollIndex(fraction, total, visible))
         }
         assertEquals(0, fastScrollIndex(0f, total, visible))
-        assertEquals("the bottom of the track is the last full screen", total - visible, fastScrollIndex(1f, total, visible))
+        assertEquals("the bottom of the track is the last row, whatever headers do to the visible count", total - 1, fastScrollIndex(1f, total, visible))
         assertEquals(0, fastScrollIndex(.5f, 10, 12))
         assertEquals(0f, fastScrollFraction(3, 10, 12))
         val sections = statusSections(listOf(at(1, "2026-12-06T15:10:00Z"), at(2, "2026-12-05T15:00:00Z")),
@@ -447,9 +462,10 @@ class StatusesStateTest {
         val state = StatusesState(library, this, visits = visits)
         state.setActive(true); state.refresh(); advanceUntilIdle()
         assertEquals("a first visit marks nothing new", 0, state.newCount)
-        assertEquals(item(2, false).lastModifiedMillis, visits.seenUpTo)
+        assertNull("the mark moves only when the visit ends", visits.seen[MAIN])
 
         state.setActive(false)
+        assertEquals(item(2, false).lastModifiedMillis, visits.seen[MAIN])
         library.access = ready(listOf(item(0, true), item(1, false), item(2, false), item(3, true)))
         state.setActive(true); state.refresh(); advanceUntilIdle()
         assertEquals(2, state.newCount)
@@ -466,10 +482,48 @@ class StatusesStateTest {
     }
 
     @Test fun aRescanWhileTheTabIsHiddenMarksNothingSeen() = runTest {
-        val visits = MemoryStatusVisits().apply { seenUpTo = item(3, false).lastModifiedMillis }
-        val state = StatusesState(FakeStatusLibrary(ready(listOf(item(1, false), item(3, false)))), this, visits = visits)
+        val visits = MemoryStatusVisits().apply { seen[MAIN] = item(3, false).lastModifiedMillis!! }
+        val state = StatusesState(FakeStatusLibrary(ready(listOf(item(1, false), item(5, false)))), this, visits = visits)
         state.refresh(); advanceUntilIdle()
-        assertEquals(item(3, false).lastModifiedMillis, visits.seenUpTo)
+        assertEquals(item(3, false).lastModifiedMillis, visits.seen[MAIN])
+    }
+
+    @Test fun onlyTheAccountOnScreenCountsAsSeen() = runTest {
+        val visits = MemoryStatusVisits()
+        val library = FakeStatusLibrary(ready(mixed(MAIN) + mixed(SECOND, offset = 10)))
+        val state = StatusesState(library, this, visits = visits)
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        state.setActive(false)
+        assertTrue("the account list shows no statuses, so nothing is seen", visits.seen.isEmpty())
+
+        state.setActive(true)
+        state.open(SECOND)
+        state.setActive(false)
+        assertEquals(setOf(SECOND), visits.seen.keys)
+        assertNull(visits.seenUpTo(MAIN))
+    }
+
+    @Test fun selectNewMatchesTheNewCountUnderAFilter() = runTest {
+        val visits = MemoryStatusVisits().apply { seen[MAIN] = 0L }
+        val state = StatusesState(FakeStatusLibrary(ready()), this, visits = visits)
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        state.filter = StatusFilter.PHOTOS
+        assertTrue(state.newCount > 0)
+        state.selectNew()
+        assertEquals(state.newCount, state.selection.size)
+        state.filter = StatusFilter.VIDEOS
+        state.exitSelect(); state.selectNew()
+        assertEquals(state.newCount, state.selection.size)
+    }
+
+    @Test fun refreshLeavesSelectModeWhenThereIsNothingToSelect() = runTest {
+        val library = FakeStatusLibrary(ready())
+        val state = loaded(library)
+        state.enterSelect(); state.toggle(state.visible.first { !it.saved })
+        library.access = ready(emptyList())
+        state.refresh(); advanceUntilIdle()
+        assertFalse(state.selecting)
+        assertTrue(state.selection.isEmpty())
     }
 
     @Test fun countNoteShowsUntilRead() = runTest {

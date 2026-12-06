@@ -24,4 +24,5 @@
     <string name="statuses_time_unknown">Time unknown</string>
     <string name="statuses_count_note">Nezzel shows the statuses WhatsApp kept on this phone. WhatsApp may show more.</string>
     <string name="statuses_next_unsaved">Unsaved</string>
+    <string name="statuses_next_unsaved_description">Next unsaved status</string>
 </resources>

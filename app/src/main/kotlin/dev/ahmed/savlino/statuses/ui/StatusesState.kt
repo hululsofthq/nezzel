@@ -1,6 +1,7 @@
 package dev.ahmed.savlino.statuses.ui
 
 import android.net.Uri
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,16 +29,19 @@ data class AccountSummary(val source: StatusSource, val total: Int, val newCount
 const val PREVIEW_COUNT = 4
 
 /**
- * Kept on this phone only, no background work: the newest status time shown on an earlier visit to the tab ("new"
- * means new to Nezzel, never unseen in WhatsApp), and whether the count note was read.
+ * Kept on this phone only, no background work: per account folder, the newest status time shown on an earlier visit to
+ * the tab ("new" means new to Nezzel, never unseen in WhatsApp), and whether the count note was read.
  */
 interface StatusVisits {
-    var seenUpTo: Long?
+    fun seenUpTo(source: StatusSource): Long?
+    fun markSeen(source: StatusSource, time: Long)
     var noteDismissed: Boolean
 }
 
 class MemoryStatusVisits : StatusVisits {
-    override var seenUpTo: Long? = null
+    val seen = HashMap<StatusSource, Long>()
+    override fun seenUpTo(source: StatusSource): Long? = seen[source]
+    override fun markSeen(source: StatusSource, time: Long) { seen[source] = time }
     override var noteDismissed = false
 }
 
@@ -64,10 +68,15 @@ sealed interface StatusEvent {
 class StatusesState(private val library: StatusLibrary?, private val scope: CoroutineScope, opened: StatusSource? = null,
                     private val visits: StatusVisits? = null) {
     /**
-     * With [visits], new means newer than the mark taken when this visit began; null before any earlier visit, so a
-     * first visit shows nothing as new. Without it, the library's own mark stands.
+     * With [visits], new means newer than what an earlier visit showed of that account; the mark moves only when a
+     * visit ends, so it holds for the whole visit and a killed process loses nothing. No earlier visit: nothing is
+     * new. Without [visits], the library's own mark stands.
      */
-    var seenMark by mutableStateOf<Long?>(null); private set
+    private var marks by mutableStateOf<Map<StatusSource, Long?>>(emptyMap())
+    /** The mark of the account the grid shows (null on the account list). */
+    val seenMark: Long? get() = shownSource?.let { marks[it] }
+    private val shownSource get() = selectedAccount ?: ready?.sources?.singleOrNull()
+    private val shownNewest = HashMap<StatusSource, Long>()
     private var noteDismissedState by mutableStateOf(visits?.noteDismissed ?: true)
     /** The calm one-time note that WhatsApp may show more than it kept on this phone. */
     val showCountNote get() = !noteDismissedState && (ready?.items?.isNotEmpty() == true)
@@ -114,24 +123,33 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
      */
     val selectedAccount: StatusSource? get() = ready?.sources?.takeIf { it.size > 1 }?.let { sources -> account?.takeIf { it in sources } }
     val showAccountList get() = (ready?.sources?.size ?: 0) > 1 && selectedAccount == null
+    private val markedItems by derivedStateOf { ready?.items.orEmpty().map(::marked) }
     /** One card per non-empty account folder, in folder order; [preview] is the newest few, as the grid orders them. */
-    val accounts: List<AccountSummary> get() = ready?.let { ready ->
-        ready.sources.map { source ->
-            val items = ready.items.filter { it.source == source }
-            val marked = items.map(::marked)
-            AccountSummary(source, items.size, marked.count { it.isNew }, items.take(PREVIEW_COUNT))
-        }
-    }.orEmpty()
-    private val accountItems get() = ready?.items.orEmpty().map(::marked).let { items ->
+    val accounts: List<AccountSummary> by derivedStateOf {
+        ready?.let { ready ->
+            val raw = ready.items.groupBy { it.source }
+            val marked = markedItems.groupBy { it.source }
+            ready.sources.map { source ->
+                val items = raw[source].orEmpty()
+                AccountSummary(source, items.size, marked[source].orEmpty().count { it.isNew }, items.take(PREVIEW_COUNT))
+            }
+        }.orEmpty()
+    }
+    private val accountItems by derivedStateOf {
         val chosen = selectedAccount
-        if (chosen == null) items else items.filter { it.source == chosen }
+        if (chosen == null) markedItems else markedItems.filter { it.source == chosen }
     }
     /** Filters only when both kinds exist; otherwise every chip but All would be empty. */
-    val showFilters get() = accountItems.let { items -> items.any { it.isVideo } && items.any { !it.isVideo } }
-    val showHideSaved get() = accountItems.any { it.saved }
-    val visible: List<StatusItem> get() = accountItems
-        .filter { !showFilters || when (filter) { StatusFilter.ALL -> true; StatusFilter.PHOTOS -> !it.isVideo; StatusFilter.VIDEOS -> it.isVideo } }
-        .filter { !hideSaved || !showHideSaved || !it.saved }
+    val showFilters by derivedStateOf { accountItems.let { items -> items.any { it.isVideo } && items.any { !it.isVideo } } }
+    val showHideSaved by derivedStateOf { accountItems.any { it.saved } }
+    val visible: List<StatusItem> by derivedStateOf {
+        val filters = showFilters
+        val hide = hideSaved && showHideSaved
+        accountItems.filter { item ->
+            (!filters || when (filter) { StatusFilter.ALL -> true; StatusFilter.PHOTOS -> !item.isVideo; StatusFilter.VIDEOS -> item.isVideo }) &&
+                (!hide || !item.saved)
+        }
+    }
     /** What the viewer swipes through, with live saved marks; statuses that expired drop out. */
     val previewItems: List<StatusItem> get() {
         val byUri = ready?.items.orEmpty().associateBy { it.uri }
@@ -139,28 +157,41 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     }
     fun openPreview(item: StatusItem) { previewOrder = visible.map { it.uri }; preview = item }
     fun closePreview() { preview = null; previewOrder = emptyList() }
-    val newCount get() = accountItems.count { it.isNew }
     /** What Select all picks and Save N copies: shown, not saved, not already on its way. */
-    private val selectable get() = visible.filter { !it.saved && it.uri !in pending }
+    private val selectable by derivedStateOf { visible.filter { !it.saved && it.uri !in pending } }
+    private val selectableUris by derivedStateOf { selectable.mapTo(HashSet()) { it.uri } }
+    /** New statuses that Select new would pick, so the count and the button agree under a filter. */
+    val newCount by derivedStateOf { selectable.count { it.isNew } }
     val canSelect get() = !showAccountList && selectable.isNotEmpty()
     val allSelected get() = selectable.let { items -> items.isNotEmpty() && items.all { it.uri in selection } }
     val selectedItems get() = selectable.filter { it.uri in selection }
 
     private fun marked(item: StatusItem): StatusItem {
         val saved = item.saved || item.uri in savedNow
-        val new = if (visits == null) item.isNew else seenMark.let { mark ->
+        val new = if (visits == null) item.isNew else marks[item.source].let { mark ->
             mark != null && (item.lastModifiedMillis ?: Long.MIN_VALUE) > mark
         }
         val isNew = new && !saved
         return if (saved == item.saved && isNew == item.isNew) item else item.copy(saved = saved, isNew = isNew)
     }
 
-    /** Remembers the newest status this visit showed, so the next visit marks only newer ones. Only while the tab shows. */
-    private fun recordSeen() {
+    private fun loadMarks() {
         val visits = visits ?: return
-        if (!active) return
-        val newest = newestTime(ready?.items.orEmpty()) ?: return
-        if (visits.seenUpTo.let { it == null || newest > it }) visits.seenUpTo = newest
+        marks = ready?.sources.orEmpty().associateWith { visits.seenUpTo(it) }
+    }
+
+    /** Notes the newest status of the account on screen; it becomes the next visit's mark when this visit ends. */
+    private fun recordSeen() {
+        if (visits == null || !active) return
+        val source = shownSource ?: return
+        val newest = newestTime(ready?.items.orEmpty().filter { it.source == source }) ?: return
+        if (newest > (shownNewest[source] ?: Long.MIN_VALUE)) shownNewest[source] = newest
+    }
+
+    private fun endVisit() {
+        val visits = visits ?: return
+        for ((source, time) in shownNewest) if (visits.seenUpTo(source).let { it == null || time > it }) visits.markSeen(source, time)
+        shownNewest.clear()
     }
 
     /** Select new: select mode with every new status that can still be saved already picked. */
@@ -179,7 +210,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     fun sectionSelected(items: List<StatusItem>) = sectionPickable(items).let { it.isNotEmpty() && it.all { uri -> uri in selection } }
     fun sectionCanSelect(items: List<StatusItem>) = sectionPickable(items).isNotEmpty()
     private fun sectionPickable(items: List<StatusItem>): Set<android.net.Uri> {
-        val shown = selectable.mapTo(HashSet()) { it.uri }
+        val shown = selectableUris
         return items.mapNotNullTo(HashSet()) { it.uri.takeIf { uri -> uri in shown } }
     }
 
@@ -207,7 +238,11 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             access = loaded
             pulling = false
             // Lost access or a vanished folder closes the account, so a later grant never reopens it untapped
+            val closed = loaded !is StatusAccess.Ready || (account != null && account !in loaded.sources)
             if (loaded !is StatusAccess.Ready || account !in loaded.sources) account = null
+            // Select mode's bars belong to the grid: with no grid left (access lost, nothing to show) they go too.
+            if (closed || (loaded as? StatusAccess.Ready)?.items.isNullOrEmpty()) exitSelect()
+            loadMarks()
             // Items can vanish at any time (statuses expire after about a day): drop selections that went with them.
             keepSelectionShown()
             val items = (loaded as? StatusAccess.Ready)?.items.orEmpty()
@@ -235,11 +270,11 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         active = shown
         if (shown) {
             visit++
-            // The mark for this whole visit is what earlier visits saw; then what this one shows counts as seen.
-            if (visits != null) seenMark = visits.seenUpTo
+            // The marks for this whole visit are what earlier visits saw; what this one shows is committed when it ends.
+            loadMarks()
             recordSeen()
             countReady()
-        } else exitSelect()
+        } else { endVisit(); exitSelect() }
     }
 
     /** Once per visit, when the tab shows at least one status that isn't saved. */
@@ -264,6 +299,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     fun open(source: StatusSource) {
         account = source
         filterState = StatusFilter.ALL
+        recordSeen()
     }
     /** Back from one account to the cards; a selection never crosses accounts. */
     fun closeAccount() {
@@ -284,7 +320,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
 
     private fun keepSelectionShown() {
         if (selection.isEmpty()) return
-        val shown = visible.mapTo(HashSet()) { it.uri }
+        val shown = visible.filter { !it.saved }.mapTo(HashSet()) { it.uri }
         selection = selection.filterTo(HashSet()) { it in shown }
     }
 

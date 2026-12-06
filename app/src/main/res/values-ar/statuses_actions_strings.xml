@@ -35,4 +35,5 @@
     <string name="statuses_time_unknown">وقت غير معروف</string>
     <string name="statuses_count_note">يعرض Nezzel الحالات التي احتفظ بها واتساب على هذا الهاتف، وقد تجد في واتساب أكثر منها</string>
     <string name="statuses_next_unsaved">غير المحفوظة</string>
+    <string name="statuses_next_unsaved_description">الحالة التالية غير المحفوظة</string>
 </resources>

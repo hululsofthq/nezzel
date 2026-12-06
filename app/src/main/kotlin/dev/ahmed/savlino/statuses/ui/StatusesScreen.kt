@@ -146,7 +146,14 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
         }
     }
     // Shown/hidden edges, not disposal: a visited tab stays composed while hidden. A rotation is no edge (the state remembers).
-    LaunchedEffect(state, active) { snapshotFlow { active.value }.collect(state::setActive) }
+    // A visit also ends when Nezzel leaves the screen (the owner reads statuses in WhatsApp and comes back), but not on a rotation.
+    LaunchedEffect(state, active, lifecycle) {
+        var activity: android.content.Context = context
+        while (activity is android.content.ContextWrapper && activity !is android.app.Activity) activity = activity.baseContext
+        snapshotFlow { active.value && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }.collect { shown ->
+            if (shown || (activity as? android.app.Activity)?.isChangingConfigurations != true) state.setActive(shown)
+        }
+    }
     LaunchedEffect(state) {
         state.events.collect { event ->
             snackbar.currentSnackbarData?.dismiss()
@@ -490,6 +497,11 @@ private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>,
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(if (shown) 150 else 300, easing = FastOutSlowInEasing), label = "scroller")
     if (alpha == 0f && !shown) return
     // One mapping both ways (fastScrollIndex / fastScrollFraction), so letting go never moves the thumb.
+    val currentLead by rememberUpdatedState(lead)
+    val currentEntries by rememberUpdatedState(entries)
+    val bubble by remember(grid) { derivedStateOf {
+        if (!dragging) null else entrySection(currentEntries, grid.firstVisibleItemIndex - currentLead)?.time
+    } }
     val gridFraction by remember(grid) { derivedStateOf {
         val info = grid.layoutInfo
         fastScrollFraction(grid.firstVisibleItemIndex, info.totalItemsCount, info.visibleItemsInfo.size)
@@ -499,28 +511,32 @@ private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>,
         .graphicsLayer { this.alpha = alpha }) {
         val density = LocalDensity.current
         val track = with(density) { (maxHeight - thumbHeight).toPx() }.coerceAtLeast(1f)
+        val currentTrack by rememberUpdatedState(track)
         Row(Modifier.align(Alignment.TopEnd).offset {
             IntOffset(0, ((if (dragging) dragFraction else gridFraction) * track).roundToInt())
         }, verticalAlignment = Alignment.CenterVertically) {
-            if (dragging) entrySection(entries, grid.firstVisibleItemIndex - lead)?.let { section ->
+            bubble?.let { time ->
                 Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = 3.dp) {
-                    Text(sectionLabel(section.time, language), Modifier.padding(horizontal = Space.m, vertical = Space.s),
+                    Text(sectionLabel(time, language), Modifier.padding(horizontal = Space.m, vertical = Space.s),
                         style = MaterialTheme.typography.labelLarge)
                 }
             }
             // 48dp wide to grab; the visible pill is thin and hugs the edge.
-            Box(Modifier.size(48.dp, thumbHeight).pointerInput(entries, lead) {
-                detectVerticalDragGestures(
-                    onDragStart = { dragFraction = gridFraction; dragging = true },
-                    onDragEnd = { dragging = false }, onDragCancel = { dragging = false },
-                ) { change, dy ->
-                    change.consume()
-                    dragFraction = (dragFraction + dy / track).coerceIn(0f, 1f)
-                    val info = grid.layoutInfo
-                    val target = fastScrollIndex(dragFraction, info.totalItemsCount, info.visibleItemsInfo.size)
-                    scope.launch { grid.scrollToItem(target) }
-                }
+            Box(Modifier.size(48.dp, thumbHeight).pointerInput(grid) {
+                // Keyed on the grid alone: a rescan mid-drag must not restart the gesture and leave `dragging` stuck on.
+                try {
+                    detectVerticalDragGestures(
+                        onDragStart = { dragFraction = gridFraction; dragging = true },
+                        onDragEnd = { dragging = false }, onDragCancel = { dragging = false },
+                    ) { change, dy ->
+                        change.consume()
+                        dragFraction = (dragFraction + dy / currentTrack).coerceIn(0f, 1f)
+                        val info = grid.layoutInfo
+                        val target = fastScrollIndex(dragFraction, info.totalItemsCount, info.visibleItemsInfo.size)
+                        scope.launch { grid.scrollToItem(target) }
+                    }
+                } finally { dragging = false }
             }, contentAlignment = Alignment.CenterEnd) {
                 Box(Modifier.padding(end = 2.dp).size(if (dragging) 8.dp else 6.dp, thumbHeight - Space.s).clip(CircleShape)
                     .background(if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f)))
@@ -707,6 +723,7 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
     val scale by animateFloatAsState(if (selected) .92f else 1f,
         motionSpec(reduced, spring(dampingRatio = Spring.DampingRatioMediumBouncy * 1.4f, stiffness = Spring.StiffnessMedium)), label = "tile")
     val pop = rememberSavedPop(item.saved)
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val saveLabel = stringResource(R.string.statuses_save)
     val canSave = !item.saved && !saving && !selecting
     Box(Modifier.aspectRatio(3f / 4f).graphicsLayer { scaleX = scale; scaleY = scale }) {
@@ -739,7 +756,7 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
             }
             // A saved mark on the picture (an icon and a word, never a check circle, so it can't read as selected).
             if (item.saved) TileLabel(Modifier.align(Alignment.BottomEnd).testTag("status-saved")
-                .graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f) }) {
+                .graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (rtl) 0f else 1f, 1f) }) {
                 Icon(painterResource(R.drawable.ic_download_done), null, Modifier.size(12.dp))
                 Text(stringResource(R.string.statuses_saved), style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
@@ -854,8 +871,7 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
             val item = items.firstOrNull { it.uri == page.uri } ?: return@MediaViewer
             val saving = item.uri in state.pending
             // On a saved page: jump ahead to the next one still to save (wrapping), so a long run needs no hunting.
-            val next = if (item.saved) items.indexOf(item).let { at -> items.drop(at + 1) + items.take(at.coerceAtLeast(0)) }
-                .firstOrNull { !it.saved && it.uri !in state.pending } else null
+            val next = if (item.saved) nextUnsaved(items, item.uri, state.pending) else null
             val go = LocalViewerGo.current
             val pop = key(item.uri) { rememberSavedPop(item.saved) }
             if (item.saved) {
@@ -872,7 +888,8 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
                     colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
                     contentPadding = ButtonDefaults.TextButtonWithIconContentPadding) {
                     // Two lines before it shortens: Arabic, French and large text keep the whole label.
-                    Text(stringResource(R.string.statuses_next_unsaved), Modifier.weight(1f, fill = false), maxLines = 2,
+                    val nextLabel = stringResource(R.string.statuses_next_unsaved_description)
+                    Text(stringResource(R.string.statuses_next_unsaved), Modifier.weight(1f, fill = false).semantics { contentDescription = nextLabel }, maxLines = 2,
                         overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(ButtonDefaults.IconSize))
                 }
@@ -886,4 +903,14 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
             }
         }
     }
+}
+
+/** The next status after [from] (wrapping) that still needs saving, without copying the list. */
+internal fun nextUnsaved(items: List<StatusItem>, from: android.net.Uri, pending: Set<android.net.Uri>): StatusItem? {
+    val at = items.indexOfFirst { it.uri == from }
+    for (step in 1 until items.size) {
+        val candidate = items[(at + step).mod(items.size)]
+        if (!candidate.saved && candidate.uri !in pending) return candidate
+    }
+    return null
 }
