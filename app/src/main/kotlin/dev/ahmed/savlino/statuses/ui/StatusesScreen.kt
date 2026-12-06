@@ -22,6 +22,16 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+import dev.ahmed.savlino.viewer.LocalViewerGo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -272,36 +282,204 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
     ScrollOnTabReselect { scroll.scrollToItem(0) }
     // Columns follow the text size: three at 100%, two from about 130%, so Save stays whole in every language.
     val columns = 104.dp * (1f + (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f) * .6f)
-    LazyVerticalGrid(GridCells.Adaptive(columns), Modifier.widthIn(max = 720.dp).fillMaxSize(), state = scroll,
-        contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.l),
-        horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-        if (state.showFilters || state.showHideSaved) item(key = "chips", span = { GridItemSpan(maxLineSpan) }) {
-            // One row that scrolls under the grid gutter instead of wrapping (Arabic, large text), like Downloads.
-            Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter).padding(bottom = Space.xs),
-                horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
-                if (state.showFilters) StatusFilter.entries.forEach { filter ->
-                    Chip(state.filter == filter, stringResource(when (filter) {
-                        StatusFilter.ALL -> R.string.statuses_filter_all
-                        StatusFilter.PHOTOS -> R.string.statuses_filter_photos
-                        StatusFilter.VIDEOS -> R.string.statuses_filter_videos
-                    })) { state.filter = filter }
+    // Sections are cut on the clock of this list; a new scan (every resume) moves "today" along.
+    val sections = remember(items) { statusSections(items, System.currentTimeMillis()) }
+    val entries = remember(sections, state.seenMark) { gridEntries(sections, state.seenMark) }
+    val chips = state.showFilters || state.showHideSaved
+    val newCount = state.newCount.takeIf { it > 0 && !state.selecting }
+    val note = state.showCountNote && !state.selecting
+    val lead = listOf(chips, newCount != null, note).count { it }
+    Box(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+        LazyVerticalGrid(GridCells.Adaptive(columns), Modifier.fillMaxSize(), state = scroll,
+            contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.l),
+            horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            if (chips) item(key = "chips", span = { GridItemSpan(maxLineSpan) }) {
+                // One row that scrolls under the grid gutter instead of wrapping (Arabic, large text), like Downloads.
+                Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter).padding(bottom = Space.xs),
+                    horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                    if (state.showFilters) StatusFilter.entries.forEach { filter ->
+                        Chip(state.filter == filter, stringResource(when (filter) {
+                            StatusFilter.ALL -> R.string.statuses_filter_all
+                            StatusFilter.PHOTOS -> R.string.statuses_filter_photos
+                            StatusFilter.VIDEOS -> R.string.statuses_filter_videos
+                        })) { state.filter = filter }
+                    }
+                    // A toggle, not a fourth filter: set apart, and ticked while on.
+                    if (state.showFilters && state.showHideSaved) VerticalDivider(Modifier.height(24.dp))
+                    if (state.showHideSaved) Chip(state.hideSaved, stringResource(R.string.statuses_hide_saved), check = true) { state.hideSaved = !state.hideSaved }
                 }
-                // A toggle, not a fourth filter: set apart, and ticked while on.
-                if (state.showFilters && state.showHideSaved) VerticalDivider(Modifier.height(24.dp))
-                if (state.showHideSaved) Chip(state.hideSaved, stringResource(R.string.statuses_hide_saved), check = true) { state.hideSaved = !state.hideSaved }
+            }
+            newCount?.let { count ->
+                item(key = "new", span = { GridItemSpan(maxLineSpan) }, contentType = "new") {
+                    NewRow(count, language, state::markAllSeen, Modifier.animateItem())
+                }
+            }
+            if (note) item(key = "count-note", span = { GridItemSpan(maxLineSpan) }, contentType = "note") {
+                CountNote(state::dismissCountNote, Modifier.animateItem())
+            }
+            items(entries, key = { it.key }, span = { if (it is GridEntry.Status) GridItemSpan(1) else GridItemSpan(maxLineSpan) },
+                contentType = { when (it) { is GridEntry.Header -> "header"; GridEntry.SeenBefore -> "seen"; is GridEntry.Status -> "status" } }) { entry ->
+                when (entry) {
+                    is GridEntry.Header -> SectionHeader(entry.section, state, language, Modifier.animateItem())
+                    GridEntry.SeenBefore -> SeenBeforeLine(Modifier.animateItem())
+                    is GridEntry.Status -> Box(Modifier.animateItem()) {
+                        val item = entry.item
+                        StatusTile(item, media, state.selecting, item.uri in state.selection, item.uri in state.pending,
+                            onClick = { if (state.selecting) state.toggle(item) else state.openPreview(item) }, onLongClick = { state.toggle(item) },
+                            onSave = { state.save(listOf(item)) })
+                    }
+                }
             }
         }
-        state.newCount.takeIf { it > 0 && !state.selecting && state.selectedAccount == null }?.let { count ->
-            item(key = "new", span = { GridItemSpan(maxLineSpan) }) {
-                Text(pluralStringResource(R.plurals.statuses_new_n, count, NezzelFormat.count(count, language)),
-                    Modifier.padding(vertical = Space.xs), color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+        FastScroller(scroll, entries, lead, language)
+    }
+}
+
+/** "12 new" and the way to clear them: new means new to Nezzel since the last visit, never unseen in WhatsApp. */
+@Composable
+private fun NewRow(count: Int, language: String, onMarkSeen: () -> Unit, modifier: Modifier) {
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        Text(pluralStringResource(R.plurals.statuses_new_n, count, NezzelFormat.count(count, language)), Modifier.weight(1f),
+            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
+        // Nudged by the button's own padding so its label lines up with the grid's end edge.
+        TextButton(onClick = onMarkSeen, modifier = Modifier.offset(x = 12.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.statuses_mark_seen)) }
+    }
+}
+
+/** Once: Nezzel only sees what WhatsApp kept on the phone. Calm, inline, gone after Got it. */
+@Composable
+private fun CountNote(onDismiss: () -> Unit, modifier: Modifier) {
+    Surface(modifier.fillMaxWidth().padding(bottom = Space.xs), shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(start = Space.l, end = Space.s, top = Space.m, bottom = Space.xs)) {
+            Text(stringResource(R.string.statuses_count_note), Modifier.padding(end = Space.s),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.whats_new_ok))
             }
         }
-        items(items, key = { it.uri.toString() }, contentType = { "status" }) { item ->
-            StatusTile(item, media, state.selecting, item.uri in state.selection, item.uri in state.pending,
-                onClick = { if (state.selecting) state.toggle(item) else state.openPreview(item) }, onLongClick = { state.toggle(item) },
-                onSave = { state.save(listOf(item)) })
+    }
+}
+
+/** "Today · 2:00 – 3:00 PM", "Yesterday", "Dec 3": time only, never who posted. */
+@Composable
+private fun sectionLabel(time: SectionTime, language: String): String = when (time) {
+    is SectionTime.TodayHour -> {
+        val zone = java.time.ZoneId.systemDefault()
+        val start = java.time.LocalDate.now(zone).atTime(time.hour, 0).atZone(zone)
+        // The last hour ends at 23:59 so the range never names tomorrow.
+        val end = if (time.hour == 23) start.plusMinutes(59) else start.plusHours(1)
+        stringResource(R.string.saved_today) + stringResource(R.string.separator) +
+            // No-break spaces: "8:00 – 9:00 PM" wraps as one piece, never leaving "PM" alone on a line.
+            NezzelFormat.timeRange(start.toInstant().toEpochMilli(), end.toInstant().toEpochMilli(), language)
+                .replace(' ', '\u00A0').replace('\u2009', '\u202F')
+    }
+    is SectionTime.Day -> if (time.yesterday) stringResource(R.string.saved_yesterday)
+        else NezzelFormat.shortDate(time.date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(), language)
+    SectionTime.Unknown -> stringResource(R.string.statuses_time_unknown)
+}
+
+/** A section's time and count; in select mode, Select all / Clear for just this section. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SectionHeader(section: StatusSection, state: StatusesState, language: String, modifier: Modifier) {
+    val label = sectionLabel(section.time, language)
+    val count = pluralStringResource(R.plurals.statuses_count, section.items.size, NezzelFormat.count(section.items.size, language))
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = Space.s), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        FlowRow(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
+            horizontalArrangement = Arrangement.spacedBy(Space.s), itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.titleSmall)
+            Text(count, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (state.selecting && state.sectionCanSelect(section.items)) {
+            val text = stringResource(if (state.sectionSelected(section.items)) R.string.statuses_clear_selection else R.string.statuses_select_all)
+            val description = text + stringResource(R.string.separator) + label
+            TextButton(onClick = { state.toggleSection(section.items) },
+                modifier = Modifier.offset(x = 12.dp).heightIn(min = 48.dp).semantics { contentDescription = description }) { Text(text) }
+        }
+    }
+}
+
+/** Where the statuses new since the last visit end. */
+@Composable
+private fun SeenBeforeLine(modifier: Modifier) {
+    Row(modifier.fillMaxWidth().padding(top = Space.m, bottom = Space.xs), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+        Text(stringResource(R.string.statuses_seen_before), style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
+private const val FAST_SCROLL_MIN = 60
+
+/** The time a grid row stands for: its own status, or the first one under a header or line. */
+private fun entryTime(entries: List<GridEntry>, index: Int): Long? {
+    for (i in index until entries.size) when (val entry = entries[i]) {
+        is GridEntry.Status -> return entry.item.lastModifiedMillis
+        is GridEntry.Header -> return entry.section.items.firstOrNull()?.lastModifiedMillis
+        GridEntry.SeenBefore -> continue
+    }
+    return null
+}
+
+/**
+ * A thumb on the end edge for long lists: it fades in while the grid scrolls and fades out a moment after; dragging it
+ * jumps through the list and a bubble names the time under it. Hidden from TalkBack, which scrolls the grid itself.
+ */
+@Composable
+private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>, lead: Int, language: String) {
+    if (entries.size < FAST_SCROLL_MIN) return
+    val scope = rememberCoroutineScope()
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(0f) }
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(grid) {
+        snapshotFlow { grid.isScrollInProgress || dragging }.collectLatest { busy ->
+            if (busy) shown = true else { kotlinx.coroutines.delay(1_200); shown = false }
+        }
+    }
+    val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(if (shown) 150 else 300, easing = FastOutSlowInEasing), label = "scroller")
+    if (alpha == 0f && !shown) return
+    val gridFraction by remember(grid) { derivedStateOf {
+        val info = grid.layoutInfo
+        val scrollable = info.totalItemsCount - info.visibleItemsInfo.size
+        if (scrollable <= 0) 0f else (grid.firstVisibleItemIndex.toFloat() / scrollable).coerceIn(0f, 1f)
+    } }
+    val under by remember(entries) { derivedStateOf { (dragFraction * entries.lastIndex).roundToInt().coerceIn(0, entries.lastIndex) } }
+    val thumbHeight = 56.dp
+    BoxWithConstraints(Modifier.align(Alignment.TopEnd).fillMaxHeight().padding(vertical = Space.s).clearAndSetSemantics { }
+        .graphicsLayer { this.alpha = alpha }) {
+        val density = LocalDensity.current
+        val track = with(density) { (maxHeight - thumbHeight).toPx() }.coerceAtLeast(1f)
+        Row(Modifier.align(Alignment.TopEnd).offset {
+            IntOffset(0, ((if (dragging) dragFraction else gridFraction) * track).roundToInt())
+        }, verticalAlignment = Alignment.CenterVertically) {
+            if (dragging) entryTime(entries, under)?.let { time ->
+                Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = 3.dp) {
+                    Text(NezzelFormat.checkedAt(time, language), Modifier.padding(horizontal = Space.m, vertical = Space.s),
+                        style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            // 48dp wide to grab; the visible pill is thin and hugs the edge.
+            Box(Modifier.size(48.dp, thumbHeight).pointerInput(entries, lead) {
+                detectVerticalDragGestures(
+                    onDragStart = { dragFraction = gridFraction; dragging = true },
+                    onDragEnd = { dragging = false }, onDragCancel = { dragging = false },
+                ) { change, dy ->
+                    change.consume()
+                    dragFraction = (dragFraction + dy / track).coerceIn(0f, 1f)
+                    val target = lead + (dragFraction * entries.lastIndex).roundToInt()
+                    scope.launch { grid.scrollToItem(target) }
+                }
+            }, contentAlignment = Alignment.CenterEnd) {
+                Box(Modifier.padding(end = 2.dp).size(if (dragging) 8.dp else 6.dp, thumbHeight - Space.s).clip(CircleShape)
+                    .background(if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .7f)))
+            }
         }
     }
 }
@@ -603,7 +781,20 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
             onShare = { launch(ViewerIntents.share(it)) }, onOpenWith = { launch(ViewerIntents.openWith(it)) }) { page ->
             val item = items.firstOrNull { it.uri == page.uri } ?: return@MediaViewer
             val saving = item.uri in state.pending
-            if (item.saved) Row(Modifier.heightIn(min = 48.dp).padding(horizontal = Space.s).semantics(mergeDescendants = true) {},
+            // On a saved page: jump ahead to the next one still to save (wrapping), so a long run needs no hunting.
+            val next = if (item.saved) items.indexOf(item).let { at -> items.drop(at + 1) + items.take(at.coerceAtLeast(0)) }
+                .firstOrNull { !it.saved && it.uri !in state.pending } else null
+            val go = LocalViewerGo.current
+            if (next != null) {
+                // White like the bar's other icons: the viewer is always dark, whatever the theme.
+                Icon(Icons.Default.Check, stringResource(R.string.statuses_saved), Modifier.padding(horizontal = Space.xs), tint = Color.White)
+                // Gives way to Share and Open with on narrow screens and large text: it shortens, they keep their size.
+                // Weighted well above the bar's spacer (1f) so it takes nearly all the free width before shortening.
+                TextButton(onClick = { go(next.uri) }, modifier = Modifier.weight(8f, fill = false).heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
+                    Text(stringResource(R.string.statuses_next_unsaved), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            } else if (item.saved) Row(Modifier.heightIn(min = 48.dp).padding(horizontal = Space.s).semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                 Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primaryContainer)
                 Text(stringResource(R.string.statuses_saved), style = MaterialTheme.typography.labelLarge)

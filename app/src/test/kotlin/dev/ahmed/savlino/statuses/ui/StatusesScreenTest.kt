@@ -262,7 +262,7 @@ class StatusesScreenTest {
         assertFalse(library.saved.single().isVideo)
         // The viewer stays on the same status and says it is saved.
         compose.onNodeWithContentDescription(s(R.string.viewer_close)).assertExists()
-        compose.onNode(hasText(s(R.string.statuses_saved)) and hasAnyAncestor(viewer())).assertExists()
+        compose.onNode((hasText(s(R.string.statuses_saved)) or hasContentDescription(s(R.string.statuses_saved))) and hasAnyAncestor(viewer())).assertExists()
     }
 
     @Test fun viewerSwipesWithinTheFilterAndSaveMarksTheStatusSaved() {
@@ -279,12 +279,14 @@ class StatusesScreenTest {
         compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "2", "4")).assertIsDisplayed()
         // The second photo is already saved: no Save button there, only the mark.
         compose.onAllNodes(viewerSave()).assertCountEquals(0)
-        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "2", "4")).performTouchInput { swipeLeft() }
+        // Next unsaved skips ahead to the next photo still to save.
+        compose.onNode(hasText(s(R.string.statuses_next_unsaved)) and hasAnyAncestor(viewer())).performClick()
         compose.waitForIdle()
+        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "3", "4")).assertIsDisplayed()
         compose.onNode(viewerSave()).performClick()
         compose.waitForIdle()
         assertEquals("status-7", library.saved.single().uri.lastPathSegment)
-        compose.onNode(hasText(s(R.string.statuses_saved)) and hasAnyAncestor(viewer())).assertExists()
+        compose.onNode((hasText(s(R.string.statuses_saved)) or hasContentDescription(s(R.string.statuses_saved))) and hasAnyAncestor(viewer())).assertExists()
         // The screen's Open file message waits under the viewer, out of reach as it was under the Dialog.
         compose.onNodeWithContentDescription(s(R.string.viewer_close)).performClick()
         compose.waitForIdle()
@@ -331,8 +333,11 @@ class StatusesScreenTest {
         val library = FakeStatusLibrary(ready())
         show(library)
         compose.onNode(hasText(s(R.string.statuses_select)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
-        compose.onNodeWithText(s(R.string.statuses_select_all)).performClick()
-        compose.onNodeWithText(s(R.string.statuses_clear_selection)).assertExists()
+        // The bar's Select all; each section header has its own, named after the section.
+        compose.onNode(hasText(s(R.string.statuses_select_all)) and !hasContentDescription(s(R.string.statuses_select_all), substring = true))
+            .performClick()
+        compose.onNode(hasText(s(R.string.statuses_clear_selection)) and !hasContentDescription(s(R.string.statuses_clear_selection), substring = true))
+            .assertExists()
         compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_save_n, 6, "6"), substring = true).performClick()
         compose.waitForIdle()
         assertEquals(6, library.saved.size)

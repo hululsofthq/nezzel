@@ -301,7 +301,11 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
                         Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.viewer_minimize))
                     } else IconButton(onClick = close, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.Close, stringResource(R.string.viewer_close)) }
                     Spacer(Modifier.weight(1f))
-                    actions(current)
+                    val go: (android.net.Uri) -> Unit = { uri ->
+                        val page = items.indexOfFirst { it.uri == uri }
+                        if (page >= 0) { controls.touched(); shareScope.launch { pager.animateScrollToPage(page) } }
+                    }
+                    CompositionLocalProvider(LocalViewerGo provides go) { actions(current) }
                     IconButton(onClick = {
                         controls.touched()
                         if (sharer == null) onShare(current)
