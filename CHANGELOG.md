@@ -4,6 +4,21 @@ Notable changes are recorded here in Keep a Changelog style, newest first.
 Earlier entries were reconstructed from tags, commit history and recorded build notes.
 Version entries describe existing builds, not public APK availability.
 
+## [0.5.10] - 2026-12-05
+
+### Added
+
+- YouTube community posts: their photos open and save at full size.
+
+### Changed
+
+- Instagram reels and TikTok videos that need an account say "Sign-in needed" instead of a vague error.
+- "Site refused access" suggests trying again later or switching between Wi-Fi and mobile data.
+
+### Fixed
+
+- Some photos and previews from large sites are no longer blocked (hosts answering with many addresses).
+
 ## [0.5.9] - 2026-11-17
 
 ### Added
