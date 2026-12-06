@@ -142,7 +142,10 @@ internal fun LibraryViewer(filtered: List<SavedMedia>, all: List<SavedMedia>, ur
                            onShare: (SavedMedia) -> Unit, onOpenWith: (SavedMedia) -> Unit) {
     val pages = remember(filtered) { viewerItems(filtered) }
     val library = remember(all) { all.mapTo(HashSet()) { it.uri } }
-    val start = remember(uri) { viewerStart(pages, android.net.Uri.parse(uri)) }
+    // Coming back to the app reloads the library; until the opened file is listed again its index is unknown, and a 0
+    // taken then would turn the page back to the first file. Work it out again once the file shows.
+    val target = remember(uri) { android.net.Uri.parse(uri) }
+    val start = remember(target, pages.any { it.uri == target }) { viewerStart(pages, target) }
     // Every file in view was deleted or filtered away: nothing left to show.
     if (pages.isEmpty()) LaunchedEffect(Unit) { onClose() }
     fun find(page: ViewerItem) = filtered.firstOrNull { it.uri == page.uri }

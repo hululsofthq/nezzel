@@ -956,7 +956,7 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
     val context = LocalContext.current
     val items = state.previewItems
     val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType) } }
-    val start = remember(opened.uri) { viewerStart(pages, opened.uri) }
+    val start = remember(opened.uri, pages.any { it.uri == opened.uri }) { viewerStart(pages, opened.uri) }
     val pictures = remember(media, items) {
         val byUri = items.associateBy { it.uri }
         MediaPictures { uri, _, size -> byUri[uri]?.let { media.thumbnail(it, size) } }
