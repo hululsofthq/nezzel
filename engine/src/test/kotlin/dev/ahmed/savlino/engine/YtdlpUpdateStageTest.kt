@@ -155,7 +155,7 @@ class YtdlpUpdateStageTest {
             override fun update() = Unit
             override suspend fun prepareUpdate(): PreparedUpdate = throw ReleaseFetchException("status", UpdateFailReason.LIMITED)
         }
-        assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.LIMITED), YoutubedlEngine(runtime).updateYtdlp())
+        assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.LIMITED), isolatedEngine(runtime).updateYtdlp())
     }
 
     @Test fun redirectsOffGithubOrToPlainHttpAreRefused() = runBlocking {
@@ -252,7 +252,7 @@ class YtdlpUpdateStageTest {
 
     @Test fun networkStageHoldsNoGateAndCancellingItLeavesTheRuntimeUntouched() = runBlocking {
         val runtime = StagingRuntime()
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         assertEquals("2025.11.12", engine.installedVersion())
         val prepare = async(Dispatchers.Default) { engine.prepareYtdlpUpdate() }
         withTimeout(2000) { runtime.fetching.await() }
@@ -268,7 +268,7 @@ class YtdlpUpdateStageTest {
         val file = temp.newFile().apply { writeBytes(asset) }
         val staged = StagedYtdlp(file, "2026.10.21", "yt-dlp 2026.10.21")
         val runtime = StagingRuntime().apply { this.staged = staged; releaseFetch.complete(Unit) }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         assertEquals(EngineUpdateResult.Success("2025.11.12", "2026.10.21"), engine.updateYtdlp())
         assertEquals(listOf<PreparedUpdate>(staged), runtime.installs)
         assertFalse(file.exists())
@@ -287,7 +287,7 @@ class YtdlpUpdateStageTest {
             override fun update() { installs++ }
             override suspend fun prepareUpdate(): PreparedUpdate = throw ReleaseFetchException("status")
         }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.STATUS), engine.updateYtdlp())
         assertEquals(0, runtime.installs)
     }
@@ -392,10 +392,10 @@ class YtdlpUpdateStageTest {
 
     @Test fun inspectionAfterTheCallerStoppedWaitingStillWaitsForTheInstall() = runBlocking {
         val runtime = BlockingInstallRuntime()
-        val engine = YoutubedlEngine(runtime, EngineLimits(updateMs = 300))
+        val engine = isolatedEngine(runtime, EngineLimits(updateMs = 300))
         assertEquals("2025.11.12", engine.installedVersion())
         // The caller (EngineMaintenance) gives up after updateMs and releases its own gate.
-        assertEquals(EngineUpdateResult.Failure(DownloadError.Network), engine.installYtdlpUpdate(PreparedUpdate.Unstaged))
+        assertEquals(EngineUpdateResult.Failure(DownloadError.Network, reason = UpdateFailReason.TIMEOUT), engine.installYtdlpUpdate(PreparedUpdate.Unstaged))
         assertTrue(runtime.installing.await(0, TimeUnit.SECONDS))
         val source = LinkRevision(assertNotNull(LinkInput.parse("https://example.org/video")), 1)
         val inspection = async(Dispatchers.Default) { engine.inspect(source, "during-install") }
@@ -410,7 +410,7 @@ class YtdlpUpdateStageTest {
 
     @Test fun installThatRestoredTheBundledCopyReportsBuiltIn() = runBlocking {
         val runtime = BlockingInstallRuntime(failWith = YtdlpBundledRestored()).apply { release.countDown() }
-        val engine = YoutubedlEngine(runtime)
+        val engine = isolatedEngine(runtime)
         assertEquals(EngineUpdateResult.Failure(DownloadError.Failed, usingBuiltIn = true),
             engine.installYtdlpUpdate(PreparedUpdate.Unstaged))
         assertEquals("2025.11.12", engine.installedVersion())
