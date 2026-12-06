@@ -789,4 +789,21 @@
     <string name="preview_tap">شغّل المعاينة</string>
     <string name="preview_fullscreen">ملء الشاشة</string>
     <string name="preview_fullscreen_exit">الخروج من ملء الشاشة</string>
+    <string name="archive_heading">أرشيف الحالات</string>
+    <string name="archive_switch">احتفظ بالحالات داخل Nezzel</string>
+    <string name="archive_help">تبقى نسخة خاصة داخل التطبيق بعد أن يحذف واتساب الحالة</string>
+    <string name="archive_days_title">مدة الاحتفاظ</string>
+    <string name="archive_days_1">يوم</string>
+    <string name="archive_days_3">3 أيام</string>
+    <string name="archive_days_7">7 أيام</string>
+    <string name="archive_cap_title">حدّ المساحة</string>
+    <string name="archive_cap_help">عند الامتلاء تُحذف الأقدم أولًا</string>
+    <string name="archive_used_title">المساحة المستخدمة</string>
+    <string name="archive_used">يستخدم %1$s</string>
+    <string name="archive_empty">لا شيء محفوظ بعد</string>
+    <string name="archive_clear">مسح الأرشيف</string>
+    <string name="archive_clear_ask">حذف كل الحالات المحفوظة؟</string>
+    <string name="archive_delete">حذف</string>
+    <string name="archive_off_ask">هل تحذف الحالات المحفوظة أيضًا؟</string>
+    <string name="archive_off_keep">أبقِها</string>
 </resources>

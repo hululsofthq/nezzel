@@ -71,7 +71,7 @@ internal fun SettingsScreen(
             language, helpImprove.takeIf { app != null }, { on -> helpImprove = on; app?.chooseHelpImprove(on) },
             oldDownloads, advancedSnackbar) { advanced = false }
         else MainSettings(links, language, theme, wallpaper, suggestions, onLanguage, onTheme, onWallpaper,
-            onSuggestions, onAutomaticOptions, onHowItWorks, updates, mainScroll) { advanced = true }
+            onSuggestions, onAutomaticOptions, onHowItWorks, updates, mainScroll, app) { advanced = true }
     }
 }
 
@@ -81,7 +81,7 @@ private fun MainSettings(
     onLanguage: (String) -> Unit, onTheme: (ThemePref) -> Unit,
     onWallpaper: (Boolean) -> Unit, onSuggestions: (Boolean) -> Unit,
     onAutomaticOptions: (Boolean) -> Unit, onHowItWorks: () -> Unit, updates: AppUpdates?, scroll: ScrollState,
-    onAdvanced: () -> Unit,
+    app: NezzelApplication?, onAdvanced: () -> Unit,
 ) {
     var picker by rememberSaveable { mutableStateOf<String?>(null) }
     val languages = listOf("ar" to stringResource(R.string.language_ar), "en" to stringResource(R.string.language_en),
@@ -114,6 +114,7 @@ private fun MainSettings(
                 SettingsNavRow(stringResource(R.string.settings_advanced), R.drawable.ic_ms_tune,
                     body = stringResource(R.string.settings_advanced_help), onClick = onAdvanced)
             }
+            app?.let { StatusArchiveSettings(it, language) }
             AboutSection(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, onHowItWorks, language = language, updates = updates)
         }
     }

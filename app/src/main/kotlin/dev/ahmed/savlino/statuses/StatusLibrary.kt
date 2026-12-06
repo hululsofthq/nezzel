@@ -15,7 +15,9 @@ data class StatusSource(val packageName: String, val accountIndex: Int)
  * viewer on this phone (saved ones count as done on screen).
  */
 data class StatusItem(val uri: Uri, val source: StatusSource, val isVideo: Boolean, val mimeType: String,
-    val sizeBytes: Long?, val lastModifiedMillis: Long?, val saved: Boolean, val isNew: Boolean, val done: Boolean = false)
+    val sizeBytes: Long?, val lastModifiedMillis: Long?, val saved: Boolean, val isNew: Boolean, val done: Boolean = false,
+    /** A private copy kept by [StatusArchive]; its uri is a file in app storage. */
+    val archived: Boolean = false)
 
 sealed interface StatusAccess {
     /** No WhatsApp-family app is installed. */
