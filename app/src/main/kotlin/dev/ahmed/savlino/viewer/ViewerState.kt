@@ -32,6 +32,9 @@ fun interface MediaPictures {
 
 val LocalMediaPictures = staticCompositionLocalOf<MediaPictures?> { null }
 
+/** Inside the viewer's top-bar actions: moves the pager to the page of a uri (Statuses: Next unsaved). Outside, does nothing. */
+val LocalViewerGo = staticCompositionLocalOf<(Uri) -> Unit> { {} }
+
 fun systemPictures(context: Context) = MediaPictures { uri, kind, size ->
     withContext(Dispatchers.IO) { loadMediaThumbnail(context.applicationContext, uri, kind, size, size) }
 }

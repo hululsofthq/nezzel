@@ -59,5 +59,10 @@ object NezzelFormat {
             .format(java.util.Date(epochMillis))
     }
 
+    /** A time range within one day, "2:00 – 3:00 PM" / "14:00 – 15:00", in the phone's time zone. Latin digits. */
+    fun timeRange(startMillis: Long, endMillis: Long, language: String): String =
+        android.icu.text.DateIntervalFormat.getInstance("jmm", android.icu.util.ULocale.forLanguageTag(numericTag(language)))
+            .format(android.icu.util.DateInterval(startMillis, endMillis))
+
     fun firstStrong(value: String): String = "\u2068$value\u2069"
 }

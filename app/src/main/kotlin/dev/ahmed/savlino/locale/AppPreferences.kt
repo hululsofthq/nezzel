@@ -21,6 +21,16 @@ class AppPreferences(context: Context) {
     val onboardingSeen: Boolean get() = prefs.getBoolean("onboarding_seen", false)
     fun markOnboardingSeen(): Boolean = prefs.edit().putBoolean("onboarding_seen", true).commit()
     /** Per-install: persist before opening Android's battery exemption dialog, including when it is declined. */
+    /** Statuses tab: newest status time an earlier visit showed (local only), and whether the count note was read. */
+    val statusVisits: dev.ahmed.savlino.statuses.ui.StatusVisits = object : dev.ahmed.savlino.statuses.ui.StatusVisits {
+        override var seenUpTo: Long?
+            get() = prefs.getLong("statuses_seen_up_to", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
+            set(value) { prefs.edit().apply { if (value == null) remove("statuses_seen_up_to") else putLong("statuses_seen_up_to", value) }.apply() }
+        override var noteDismissed: Boolean
+            get() = prefs.getBoolean("statuses_count_note_read", false)
+            set(value) { prefs.edit().putBoolean("statuses_count_note_read", value).apply() }
+    }
+
     val batteryAsked: Boolean get() = prefs.getBoolean("battery_asked", false)
     fun markBatteryAsked(): Boolean = prefs.edit().putBoolean("battery_asked", true).commit()
     /** History marks an upgrade permanently, even if the user later clears every job. */

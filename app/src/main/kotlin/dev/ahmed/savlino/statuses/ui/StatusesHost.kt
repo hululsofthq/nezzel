@@ -30,11 +30,11 @@ class StatusesHost(handle: SavedStateHandle) : ViewModel() {
         }
     }
 
-    fun state(library: StatusLibrary?): StatusesState = state ?: run {
+    fun state(library: StatusLibrary?, visits: StatusVisits? = null): StatusesState = state ?: run {
         val opened = restored?.getString(ACCOUNT)?.split('/', limit = 2)?.let { (index, pkg) ->
             index.toIntOrNull()?.let { StatusSource(pkg, it) }
         }
-        StatusesState(library, viewModelScope, opened).apply {
+        StatusesState(library, viewModelScope, opened, visits).apply {
             restored?.getString(FILTER)?.let { name -> StatusFilter.entries.firstOrNull { it.name == name } }?.let { filter = it }
             hideSaved = restored?.getBoolean(HIDE_SAVED) ?: false
         }.also { state = it }
@@ -51,5 +51,6 @@ class StatusesHost(handle: SavedStateHandle) : ViewModel() {
 @Composable
 fun rememberStatusesState(library: StatusLibrary?): StatusesState {
     val host = viewModel<StatusesHost>()
-    return remember(host, library) { host.state(library) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return remember(host, library) { host.state(library, library?.let { dev.ahmed.savlino.locale.AppPreferences(context).statusVisits }) }
 }

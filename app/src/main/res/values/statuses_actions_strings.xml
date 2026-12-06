@@ -15,4 +15,9 @@
         <item quantity="one">%1$s not saved</item>
         <item quantity="other">%1$s not saved</item>
     </plurals>
+    <string name="statuses_seen_before">Seen last time</string>
+    <string name="statuses_mark_seen">Mark all seen</string>
+    <string name="statuses_time_unknown">Time unknown</string>
+    <string name="statuses_count_note">Nezzel shows the statuses WhatsApp kept on this phone. WhatsApp may show more.</string>
+    <string name="statuses_next_unsaved">Next unsaved</string>
 </resources>
