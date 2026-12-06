@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 
 enum class StatusFilter { ALL, PHOTOS, VIDEOS }
 
@@ -107,6 +108,12 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     /** True while video files are still being read, so a length/sound view can say it isn't complete yet. */
     var readingFacts by mutableStateOf(false); private set
     private var factsJob: Job? = null
+    /** The size and time each fact was read under: a changed file is read again, an unknown one on the next visit. */
+    private val factsIdentity = HashMap<Uri, Pair<Long?, Long?>>()
+    /** Bumped whenever a facts run must not publish any more (rescan, hide, other account). */
+    private var factsGeneration = 0
+    /** Shared by every facts run, so a hide/show burst never opens more than [FACT_READERS] files at once. */
+    private val factReaders = kotlinx.coroutines.sync.Semaphore(FACT_READERS)
     var selection by mutableStateOf<Set<Uri>>(emptySet()); private set
     /** Select mode is visible on its own: it stays on with nothing selected, so Select all is one tap away. */
     var selecting by mutableStateOf(false); private set
@@ -231,11 +238,19 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         val known = facts
         val wanted = ready?.items.orEmpty().filter { it.isVideo && it.source == source && it.uri !in known }
         if (wanted.isEmpty() || factsJob?.isActive == true) return
+        val generation = factsGeneration
+        val byUri = wanted.associateBy { it.uri }
+        // A run that a rescan, hide or account switch overtook publishes nothing: its files may have changed or gone.
+        fun publish(found: Map<Uri, VideoFacts>) {
+            if (generation != factsGeneration || found.isEmpty()) return
+            found.keys.forEach { uri -> byUri[uri]?.let { factsIdentity[uri] = it.sizeBytes to it.lastModifiedMillis } }
+            facts = facts + found
+        }
         factsJob = scope.launch {
             val cached = reader.cached(wanted)
-            if (cached.isNotEmpty()) facts = facts + cached
+            publish(cached)
             val todo = wanted.filter { it.uri !in cached }
-            if (todo.isEmpty()) { reader.flush(ready?.items.orEmpty()); return@launch }
+            if (todo.isEmpty()) { if (generation == factsGeneration) reader.flush(ready?.items.orEmpty()); return@launch }
             readingFacts = true
             // Published a few at a time: a grid sorted by length reorders in steps, not on every file.
             val batch = HashMap<Uri, VideoFacts>()
@@ -246,18 +261,43 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
                 coroutineScope {
                     repeat(FACT_READERS) { launch {
                         for (item in queue) {
-                            val read = try { reader.read(item) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                            val read = factReaders.withPermit {
+                                try { reader.read(item) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                            }
                             batch[item.uri] = read ?: VideoFacts(null, null)
-                            if (batch.size >= FACT_BATCH) { facts = facts + batch; batch.clear() }
+                            if (batch.size >= FACT_BATCH) { publish(batch); batch.clear() }
                         }
                     } }
                 }
             } finally {
-                if (batch.isNotEmpty()) facts = facts + batch
-                readingFacts = false
-                withContext(NonCancellable) { reader.flush(ready?.items.orEmpty()) }
+                publish(batch)
+                if (generation == factsGeneration) {
+                    readingFacts = false
+                    withContext(NonCancellable) { reader.flush(ready?.items.orEmpty()) }
+                }
             }
         }
+    }
+
+    /** Stops the running facts read; whatever it still finds is dropped. */
+    private fun stopFacts() {
+        factsGeneration++
+        factsJob?.cancel(); factsJob = null
+        readingFacts = false
+    }
+
+    /**
+     * Keeps only facts read under the file's current size and time; with [unknownToo] (a new visit) facts of files whose
+     * size or time is unknown go as well, so they are read again rather than trusted.
+     */
+    private fun dropStaleFacts(items: List<StatusItem>, unknownToo: Boolean) {
+        val now = items.associate { it.uri to (it.sizeBytes to it.lastModifiedMillis) }
+        val keep = facts.filterKeys { uri ->
+            val id = factsIdentity[uri]
+            now[uri] != null && id == now[uri] && !(unknownToo && (id?.first == null || id.second == null))
+        }
+        if (keep.size != facts.size) facts = keep
+        factsIdentity.keys.retainAll(keep.keys)
     }
 
     private fun endVisit() {
@@ -328,9 +368,11 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             preview = preview?.let { shown -> items.firstOrNull { it.uri == shown.uri } }
             if (loaded is StatusAccess.Ready) {
                 val live = items.mapTo(HashSet()) { it.uri }
-                if (facts.keys.any { it !in live }) facts = facts.filterKeys { it in live }
+                dropStaleFacts(items, unknownToo = false)
                 doneNow = doneNow.filterTo(HashSet()) { it in live }
             }
+            // A read started on the old list may hold facts of files that changed meanwhile: start over on the new one.
+            stopFacts()
             readFacts()
             recordSeen()
             countReady()
@@ -352,8 +394,9 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             loadMarks()
             recordSeen()
             countReady()
+            dropStaleFacts(ready?.items.orEmpty(), unknownToo = true)
             readFacts()
-        } else { endVisit(); exitSelect(); factsJob?.cancel(); factsJob = null }
+        } else { endVisit(); exitSelect(); stopFacts() }
     }
 
     /** Once per visit, when the tab shows at least one status that isn't saved. */
@@ -381,7 +424,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         videoFilterState = VideoFilter.ANY
         recordSeen()
         // Another account's videos: the reader moves over to them.
-        factsJob?.cancel(); factsJob = null
+        stopFacts()
         readFacts()
     }
     /** Back from one account to the cards; a selection never crosses accounts. */
