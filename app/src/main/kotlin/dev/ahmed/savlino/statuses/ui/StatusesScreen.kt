@@ -147,13 +147,25 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
     }
     // Shown/hidden edges, not disposal: a visited tab stays composed while hidden. A rotation is no edge (the state remembers).
     // A visit also ends when Nezzel leaves the screen (the owner reads statuses in WhatsApp and comes back), but not on a rotation.
-    LaunchedEffect(state, active, lifecycle) {
+    // Lifecycle state is not snapshot state: ON_START/ON_STOP come from an observer, run synchronously so the visit's
+    // seen mark is committed during ON_STOP, before Android may kill the backgrounded process.
+    val updateVisit = remember(state, active, lifecycle, context) {
         var activity: android.content.Context = context
         while (activity is android.content.ContextWrapper && activity !is android.app.Activity) activity = activity.baseContext
-        snapshotFlow { active.value && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }.collect { shown ->
-            if (shown || (activity as? android.app.Activity)?.isChangingConfigurations != true) state.setActive(shown)
-        }
+        val host = activity as? android.app.Activity
+        val update: () -> Unit = { val shown = active.value && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+          if (shown || host?.isChangingConfigurations != true) state.setActive(shown) }
+        update
     }
+    DisposableEffect(state, active, lifecycle) {
+        fun update() = updateVisit()
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_STOP) update()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(updateVisit) { snapshotFlow { active.value }.collect { updateVisit() } }
     LaunchedEffect(state) {
         state.events.collect { event ->
             snackbar.currentSnackbarData?.dismiss()

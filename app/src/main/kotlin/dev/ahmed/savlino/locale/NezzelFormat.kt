@@ -37,13 +37,14 @@ object NezzelFormat {
     fun count(value: Int, language: String): String = number(value.toDouble(), language, 0)
     /** "Oct 12" / "12 أكتوبر", with Latin digits in every language. */
     fun shortDate(epochMillis: Long, language: String): String =
-        shortDates.getOrPut(language) {
+        shortDates.getOrPut("$language/${android.icu.util.TimeZone.getDefault().id}") {
             android.icu.text.DateFormat.getInstanceForSkeleton("MMMd", android.icu.util.ULocale.forLanguageTag(numericTag(language)))
         }.let { format -> synchronized(format) { format.format(java.util.Date(epochMillis)) } }
-    // ICU formatters are costly to build and section labels ask for them per header per frame.
+    // ICU formatters are costly to build and section labels ask for them per header per frame. Keyed by time zone too:
+    // a formatter keeps the zone it was built in.
     private val shortDates = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateFormat>()
     private val intervals = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateIntervalFormat>()
-    private fun interval(skeleton: String, language: String) = intervals.getOrPut("$skeleton/$language") {
+    private fun interval(skeleton: String, language: String) = intervals.getOrPut("$skeleton/$language/${android.icu.util.TimeZone.getDefault().id}") {
         android.icu.text.DateIntervalFormat.getInstance(skeleton, android.icu.util.ULocale.forLanguageTag(numericTag(language)))
     }
     fun shortDateTime(epochMillis: Long, language: String): String =

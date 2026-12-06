@@ -112,6 +112,18 @@ class StatusesScreenTest {
         tiles(R.string.statuses_video).assertCountEquals(0)
     }
 
+    @Test fun leavingNezzelForWhatsAppAndComingBackStartsANewVisit() {
+        val library = FakeStatusLibrary(ready((2..5).map { item(it, false) }))
+        show(library)
+        compose.onAllNodes(hasText(activity.resources.getQuantityString(R.plurals.statuses_new_n, 1, "1"))).assertCountEquals(0)
+        // The owner switches to WhatsApp (Nezzel stops), a newer status arrives, then Nezzel comes back.
+        controller.pause().stop()
+        library.access = ready((1..5).map { item(it, false) })
+        controller.start().resume()
+        compose.waitForIdle()
+        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_new_n, 1, "1")).assertExists()
+    }
+
     @Test fun onlyPhotosHideTheFiltersAndOneAccountHidesAccountChips() {
         show(FakeStatusLibrary(ready(listOf(item(1, false), item(2, false)))))
         compose.onNodeWithText(s(R.string.statuses_filter_all)).assertDoesNotExist()
