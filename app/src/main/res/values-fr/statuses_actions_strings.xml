@@ -16,8 +16,13 @@
         <item quantity="many">%1$s non enregistrés</item>
         <item quantity="other">%1$s non enregistrés</item>
     </plurals>
-    <string name="statuses_seen_before">Déjà vus la dernière fois</string>
-    <string name="statuses_mark_seen">Tout marquer comme vu</string>
+    <string name="statuses_seen_before">Lors de votre dernière visite</string>
+    <string name="statuses_select_new">Sélectionner les nouveaux</string>
+    <plurals name="statuses_selected">
+        <item quantity="one">%1$s sélectionné</item>
+        <item quantity="many">%1$s sélectionnés</item>
+        <item quantity="other">%1$s sélectionnés</item>
+    </plurals>
     <string name="statuses_time_unknown">Heure inconnue</string>
     <string name="statuses_count_note">Nezzel affiche les statuts que WhatsApp a gardés sur ce téléphone. WhatsApp peut en montrer davantage.</string>
     <string name="statuses_next_unsaved">Suivant à enregistrer</string>

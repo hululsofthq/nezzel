@@ -64,5 +64,10 @@ object NezzelFormat {
         android.icu.text.DateIntervalFormat.getInstance("jmm", android.icu.util.ULocale.forLanguageTag(numericTag(language)))
             .format(android.icu.util.DateInterval(startMillis, endMillis))
 
+    /** Whole hours in the locale's own clock, "6 – 9 PM" or "18 – 21": ICU skeleton "j", so no ":00". */
+    fun hourRange(startMillis: Long, endMillis: Long, language: String): String =
+        android.icu.text.DateIntervalFormat.getInstance("j", android.icu.util.ULocale.forLanguageTag(numericTag(language)))
+            .format(android.icu.util.DateInterval(startMillis, endMillis))
+
     fun firstStrong(value: String): String = "\u2068$value\u2069"
 }

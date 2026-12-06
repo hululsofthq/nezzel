@@ -50,7 +50,8 @@ sealed interface StatusEvent {
     data class Batch(val saved: Int, val notSaved: Int, val noSpace: Boolean = false) : StatusEvent
     data class Gone(val count: Int) : StatusEvent
     data object NoSpace : StatusEvent
-    data object Failed : StatusEvent
+    /** Nothing saved and nothing else to blame: [items] can be tried again. */
+    data class Failed(val items: List<StatusItem>) : StatusEvent
     /** The picked folder held no statuses: open the picker again. */
     data object ReopenPicker : StatusEvent
 }
@@ -162,11 +163,10 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         if (visits.seenUpTo.let { it == null || newest > it }) visits.seenUpTo = newest
     }
 
-    /** Mark all seen: nothing shown now stays new, on this visit or the next. */
-    fun markAllSeen() {
-        val newest = newestTime(ready?.items.orEmpty()) ?: return
-        seenMark = newest
-        visits?.let { if (it.seenUpTo.let { stored -> stored == null || newest > stored }) it.seenUpTo = newest }
+    /** Select new: select mode with every new status that can still be saved already picked. */
+    fun selectNew() {
+        selecting = true
+        selection = selectable.filter { it.isNew }.mapTo(HashSet()) { it.uri }
     }
 
     /** Section select-all: every status in [items] that can still be picked; with all of them picked, it clears them. */
@@ -334,23 +334,23 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         private var saved = 0
         private var gone = 0
         private var noSpace = 0
-        private var failed = 0
+        private val failed = ArrayList<StatusItem>()
         fun add(item: StatusItem, result: StatusSaveResult) {
             when (result) {
                 is StatusSaveResult.Saved -> { saved++; lastSaved = result.uri to item.isVideo }
                 StatusSaveResult.Gone -> gone++
                 StatusSaveResult.NoSpace -> noSpace++
-                StatusSaveResult.Failed -> failed++
+                StatusSaveResult.Failed -> failed += item
                 StatusSaveResult.Cancelled -> Unit
             }
         }
         fun event(): StatusEvent? {
-            val notSaved = gone + noSpace + failed
+            val notSaved = gone + noSpace + failed.size
             return when {
                 saved == 1 && notSaved == 0 -> lastSaved?.let { (uri, video) -> StatusEvent.Saved(uri, video) }
                 saved > 0 -> StatusEvent.Batch(saved, notSaved, noSpace > 0)
                 noSpace > 0 -> StatusEvent.NoSpace
-                failed > 0 -> StatusEvent.Failed
+                failed.isNotEmpty() -> StatusEvent.Failed(failed.toList())
                 gone > 0 -> StatusEvent.Gone(gone)
                 else -> null
             }

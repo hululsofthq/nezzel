@@ -55,7 +55,8 @@ class StatusesScreenTest {
     }
 
     private fun viewerSave() = hasText(s(R.string.statuses_save)) and hasClickAction() and hasAnyAncestor(viewer())
-    private fun gridSaves() = hasContentDescription(s(R.string.statuses_save)) and hasClickAction() and !hasAnyAncestor(viewer())
+    /** The corner Save buttons: silent for TalkBack (the tile carries Save as an action), so found by tag. */
+    private fun gridSaves() = hasTestTag("status-save") and !hasAnyAncestor(viewer())
     private fun viewer() = hasTestTag(dev.ahmed.savlino.viewer.VIEWER_TAG)
     private fun tiles(kind: Int) = compose.onAllNodes(hasContentDescription(s(kind), substring = true) and hasClickAction())
 
@@ -215,7 +216,7 @@ class StatusesScreenTest {
         val library = FakeStatusLibrary(ready())
         show(library)
         tiles(R.string.statuses_video).onFirst().performTouchInput { longClick() }
-        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.saved_selected, 1, "1")).assertExists()
+        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_selected, 1, "1")).assertExists()
         tiles(R.string.statuses_photo).onFirst().performClick()
         compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_save_n, 2, "2"), substring = true)
             .assertHeightIsAtLeast(48.dp).performClick()
@@ -297,19 +298,22 @@ class StatusesScreenTest {
         val library = FakeStatusLibrary(ready())
         show(library)
         compose.onAllNodes(hasTestTag("status-saved"), useUnmergedTree = true).assertCountEquals(3)
-        compose.onAllNodes(gridSaves()).onFirst().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onAllNodes(gridSaves(), useUnmergedTree = true).onFirst().assertHeightIsAtLeast(48.dp).performClick()
         compose.waitForIdle()
         assertEquals("status-1", library.saved.single().uri.lastPathSegment)
         compose.onNodeWithContentDescription(s(R.string.viewer_close)).assertDoesNotExist()
         compose.onAllNodes(hasTestTag("status-saved"), useUnmergedTree = true).assertCountEquals(4)
     }
 
-    @Test fun talkBackSaysPreviewOnThePictureAndSaveOnItsOwnButton() {
+    @Test fun talkBackHasOneStopPerTileWithSaveAsItsAction() {
         show(FakeStatusLibrary(ready()))
         val picture = tiles(R.string.statuses_video).onFirst().fetchSemanticsNode()
         assertEquals(s(R.string.statuses_preview), picture.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].label)
         assertEquals(s(R.string.statuses_select), picture.config[androidx.compose.ui.semantics.SemanticsActions.OnLongClick].label)
-        compose.onAllNodes(gridSaves()).assertCountEquals(6)
+        assertEquals(listOf(s(R.string.statuses_save)),
+            picture.config[androidx.compose.ui.semantics.SemanticsActions.CustomActions].map { it.label })
+        compose.onAllNodes(gridSaves(), useUnmergedTree = true).assertCountEquals(6)
+        compose.onAllNodes(hasContentDescription(s(R.string.statuses_save)) and hasClickAction()).assertCountEquals(0)
     }
 
     @Test fun theCornerVariantSavesWithoutAPreviewToo() {
@@ -322,7 +326,7 @@ class StatusesScreenTest {
             }
         }
         compose.waitForIdle()
-        compose.onAllNodes(hasContentDescription(s(R.string.statuses_save)) and hasClickAction()).onFirst()
+        compose.onAllNodes(gridSaves(), useUnmergedTree = true).onFirst()
             .assertHeightIsAtLeast(48.dp).performClick()
         compose.waitForIdle()
         assertEquals(1, library.saved.size)
@@ -347,9 +351,9 @@ class StatusesScreenTest {
     @Test fun aRotationDoesNotStopTheCopy() {
         val library = FakeStatusLibrary(ready()).apply { hold = kotlinx.coroutines.CompletableDeferred() }
         show(library)
-        compose.onAllNodes(gridSaves()).onFirst().performClick()
+        compose.onAllNodes(gridSaves(), useUnmergedTree = true).onFirst().performClick()
         compose.waitForIdle()
-        compose.onNodeWithContentDescription(s(R.string.statuses_saving)).assertExists()
+        compose.onNode(hasContentDescription(s(R.string.statuses_saving), substring = true)).assertExists()
         controller.recreate()
         show(library)
         library.hold!!.complete(Unit)
@@ -399,6 +403,6 @@ class StatusesScreenTest {
         val first = tiles(R.string.statuses_video).onFirst().fetchSemanticsNode().boundsInRoot
         val width = activity.resources.displayMetrics.widthPixels
         assertTrue("two columns: each picture is wider than a third", first.width > width / 3f)
-        compose.onAllNodes(gridSaves()).onFirst().assertHeightIsAtLeast(48.dp)
+        compose.onAllNodes(gridSaves(), useUnmergedTree = true).onFirst().assertHeightIsAtLeast(48.dp)
     }
 }

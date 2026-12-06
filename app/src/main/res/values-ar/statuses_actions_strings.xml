@@ -22,8 +22,16 @@
         <item quantity="many">تعذّر حفظ %1$s حالة</item>
         <item quantity="other">تعذّر حفظ %1$s حالة</item>
     </plurals>
-    <string name="statuses_seen_before">شاهدتها في المرة السابقة</string>
-    <string name="statuses_mark_seen">شاهدتها كلها</string>
+    <string name="statuses_seen_before">من زيارتك السابقة</string>
+    <string name="statuses_select_new">تحديد الجديدة</string>
+    <plurals name="statuses_selected">
+        <item quantity="zero">لا حالات محددة</item>
+        <item quantity="one">حالة واحدة محددة</item>
+        <item quantity="two">حالتان محددتان</item>
+        <item quantity="few">%1$s حالات محددة</item>
+        <item quantity="many">%1$s حالة محددة</item>
+        <item quantity="other">%1$s حالة محددة</item>
+    </plurals>
     <string name="statuses_time_unknown">وقت غير معروف</string>
     <string name="statuses_count_note">يعرض Nezzel الحالات التي احتفظ بها واتساب على هذا الهاتف، وقد تجد في واتساب أكثر منها</string>
     <string name="statuses_next_unsaved">التالية غير المحفوظة</string>

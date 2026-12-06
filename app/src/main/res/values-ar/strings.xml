@@ -541,7 +541,7 @@
     </plurals>
     <string name="statuses_photo">صورة</string>
     <string name="statuses_video">فيديو</string>
-    <string name="statuses_save_failed">تعذّر الحفظ. أعد المحاولة.</string>
+    <string name="statuses_save_failed">تعذّر الحفظ</string>
     <string name="statuses_select">تحديد</string>
     <plurals name="statuses_save_n">
         <item quantity="zero">حفظ %1$s</item>

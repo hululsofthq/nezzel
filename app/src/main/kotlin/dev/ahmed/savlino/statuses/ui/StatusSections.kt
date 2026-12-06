@@ -5,18 +5,28 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** When a section's statuses arrived: one hour of today, one earlier day, or no time on the file. Time only, never a person. */
+/**
+ * When a section's statuses arrived: a run of today's hours ([from] until [until], whole hours, [until] up to 24), one
+ * earlier day, or no time on the file. Time only, never a person.
+ */
 sealed interface SectionTime {
-    data class TodayHour(val hour: Int) : SectionTime
+    data class TodayHours(val from: Int, val until: Int) : SectionTime
     data class Day(val date: LocalDate, val yesterday: Boolean) : SectionTime
     data object Unknown : SectionTime
 }
 
 data class StatusSection(val key: String, val time: SectionTime, val items: List<StatusItem>)
 
+/** A block of today's hours closes once it holds this many statuses... */
+private const val BLOCK_ITEMS = 9
+/** ...or spans this many hours. */
+private const val BLOCK_HOURS = 3
+/** An hour busier than this keeps a section of its own. */
+private const val BUSY_HOUR = 30
+
 /**
- * Splits [items] (newest first, unknown times last) into sections in the phone's time zone: today by the hour, older
- * by day. A time ahead of the phone's clock counts as today. Order inside a section is kept.
+ * Splits [items] (newest first, unknown times last) into sections in the phone's time zone: today in blocks of
+ * neighbouring hours, older by day. A time ahead of the phone's clock counts as today. Order inside a section is kept.
  */
 fun statusSections(items: List<StatusItem>, now: Long, zone: ZoneId = ZoneId.systemDefault()): List<StatusSection> {
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -30,13 +40,13 @@ fun statusSections(items: List<StatusItem>, now: Long, zone: ZoneId = ZoneId.sys
             val day = at.toLocalDate()
             when {
                 // A time ahead of the phone's clock joins today's last hour rather than a day that hasn't come.
-                day.isAfter(today) -> SectionTime.TodayHour(23)
-                day == today -> SectionTime.TodayHour(at.hour)
+                day.isAfter(today) -> SectionTime.TodayHours(23, 24)
+                day == today -> SectionTime.TodayHours(at.hour, at.hour + 1)
                 else -> SectionTime.Day(day, day == today.minusDays(1))
             }
         } ?: SectionTime.Unknown
         val itemKey = when (itemTime) {
-            is SectionTime.TodayHour -> "h${itemTime.hour}"
+            is SectionTime.TodayHours -> "h${itemTime.from}"
             is SectionTime.Day -> "d${itemTime.date}"
             SectionTime.Unknown -> "unknown"
         }
@@ -48,7 +58,27 @@ fun statusSections(items: List<StatusItem>, now: Long, zone: ZoneId = ZoneId.sys
     }
     key?.let { sections += StatusSection(it, time, bucket) }
     // Statuses come sorted, so a key only repeats when the clock moved under them: merge rather than show it twice.
-    return sections.groupBy { it.key }.map { (k, same) -> StatusSection(k, same.first().time, same.flatMap { it.items }) }
+    val hours = sections.groupBy { it.key }.map { (k, same) -> StatusSection(k, same.first().time, same.flatMap { it.items }) }
+    return mergeHours(hours)
+}
+
+/**
+ * Joins neighbouring hours of today (newest first) so a header stands over a screenful, not a handful: a block grows
+ * until it holds [BLOCK_ITEMS] statuses or spans [BLOCK_HOURS] hours. A busy hour (over [BUSY_HOUR]) stands alone.
+ */
+private fun mergeHours(sections: List<StatusSection>): List<StatusSection> {
+    val merged = ArrayList<StatusSection>()
+    for (section in sections) {
+        val time = section.time as? SectionTime.TodayHours
+        val last = merged.lastOrNull()
+        val open = last?.time as? SectionTime.TodayHours
+        if (time != null && open != null && last.items.size < BLOCK_ITEMS &&
+            section.items.size <= BUSY_HOUR && open.until - time.from <= BLOCK_HOURS) {
+            val span = SectionTime.TodayHours(time.from, open.until)
+            merged[merged.lastIndex] = StatusSection("h${span.from}-${span.until}", span, last.items + section.items)
+        } else merged += section
+    }
+    return merged
 }
 
 /** Index of the first status at or under the [mark] (seen on an earlier visit), only when new ones sit above it; else null. */
@@ -86,3 +116,28 @@ fun gridEntries(sections: List<StatusSection>, mark: Long?): List<GridEntry> {
 
 /** The newest known time among [items], for the seen mark. */
 fun newestTime(items: List<StatusItem>): Long? = items.mapNotNull { it.lastModifiedMillis }.maxOrNull()
+
+/**
+ * The fast scroller's one mapping between the thumb (0 at the top, 1 at the bottom) and the grid's first visible row:
+ * dragging uses [fastScrollIndex], the thumb follows [fastScrollFraction], so letting go never makes it jump.
+ */
+fun fastScrollIndex(fraction: Float, total: Int, visible: Int): Int {
+    val scrollable = total - visible
+    if (scrollable <= 0) return 0
+    return Math.round(fraction.coerceIn(0f, 1f) * scrollable).coerceIn(0, scrollable)
+}
+
+fun fastScrollFraction(firstVisible: Int, total: Int, visible: Int): Float {
+    val scrollable = total - visible
+    return if (scrollable <= 0) 0f else (firstVisible.toFloat() / scrollable).coerceIn(0f, 1f)
+}
+
+/** The section a grid row belongs to, for the fast scroller's bubble: a line takes the section under it. */
+fun entrySection(entries: List<GridEntry>, index: Int): StatusSection? {
+    for (i in index.coerceAtLeast(0) until entries.size) when (val entry = entries[i]) {
+        is GridEntry.Status -> return entry.section
+        is GridEntry.Header -> return entry.section
+        GridEntry.SeenBefore -> continue
+    }
+    return null
+}

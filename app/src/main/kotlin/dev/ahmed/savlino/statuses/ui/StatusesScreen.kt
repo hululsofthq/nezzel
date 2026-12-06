@@ -24,9 +24,25 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import dev.ahmed.savlino.ui.theme.LocalReducedMotion
+import dev.ahmed.savlino.ui.theme.Motion
+import dev.ahmed.savlino.ui.theme.easeOut
+import dev.ahmed.savlino.ui.theme.motionSpec
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
@@ -153,7 +169,8 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                 is StatusEvent.Gone -> snackbar.showSnackbar(context.resources.getQuantityString(R.plurals.statuses_gone, event.count,
                     NezzelFormat.count(event.count, language)))
                 StatusEvent.NoSpace -> snackbar.showSnackbar(context.getString(R.string.download_space_error))
-                StatusEvent.Failed -> snackbar.showSnackbar(context.getString(R.string.statuses_save_failed))
+                is StatusEvent.Failed -> if (snackbar.showSnackbar(context.getString(R.string.statuses_save_failed),
+                        context.getString(R.string.try_again)) == SnackbarResult.ActionPerformed) state.save(event.items)
                 StatusEvent.ReopenPicker -> openPicker()
             }
         }
@@ -164,23 +181,32 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
     val pages = rememberSharedAxis(opened, backTo = null, back = if (!state.selecting && opened != null) state::closeAccount else null,
         "statuses_page")
     val accountsScroll = rememberLazyListState()
+    val reduced = LocalReducedMotion.current
     Scaffold(
         topBar = {
             val ready = state.access as? StatusAccess.Ready
             pages.SharedAxisContent(AccountDepth, joined = Joined.Bottom) { page ->
-                if (state.selecting) SelectionBar(state, language)
-                else if (ready != null && page != null) AccountBar(state, ready, page, media, language)
-                // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
-                else ScreenHeader(stringResource(R.string.statuses_tab)) { if (ready != null && ready.sources.size <= 1) SelectAction(state) }
+                Crossfade(state.selecting, animationSpec = motionSpec(reduced, tween(150)), label = "statuses_bar") { selecting ->
+                    if (selecting) SelectionBar(state, language)
+                    else if (ready != null && page != null) AccountBar(state, ready, page, media, language)
+                    // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
+                    else ScreenHeader(stringResource(R.string.statuses_tab)) { if (ready != null && ready.sources.size <= 1) SelectAction(state) }
+                }
             }
         },
-        bottomBar = { if (state.selecting) SaveBar(state, language) },
+        bottomBar = {
+            AnimatedVisibility(state.selecting,
+                enter = if (reduced) EnterTransition.None else slideInVertically(tween(Motion.STATE, easing = Motion.EaseOut)) { it / 2 } +
+                    fadeIn(tween(Motion.STATE, easing = Motion.EaseOut)),
+                exit = if (reduced) ExitTransition.None else slideOutVertically(tween(Motion.STATE, easing = Motion.EaseOut)) { it / 2 } +
+                    fadeOut(tween(Motion.FADE_OUT))) { SaveBar(state, language) }
+        },
         snackbarHost = { SnackbarHost(snackbar) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
             when (val access = state.access) {
-                null -> if (!state.available) Explainer(emptyList(), media, onGrant = null)
+                null -> if (!state.available) Explainer(emptyList(), media, onGrant = null) else LoadingGrid()
                 StatusAccess.NotInstalled -> Message(stringResource(R.string.statuses_not_installed))
                 is StatusAccess.NeedsGrant -> Explainer(access.apps, media, onGrant = openPicker,
                     error = if (state.wrongFolder) stringResource(R.string.statuses_wrong_folder) else null)
@@ -286,8 +312,9 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
     val sections = remember(items) { statusSections(items, System.currentTimeMillis()) }
     val entries = remember(sections, state.seenMark) { gridEntries(sections, state.seenMark) }
     val chips = state.showFilters || state.showHideSaved
-    val newCount = state.newCount.takeIf { it > 0 && !state.selecting }
-    val note = state.showCountNote && !state.selecting
+    // These rows stay in select mode, so the grid never jumps under the finger that started it.
+    val newCount = state.newCount.takeIf { it > 0 }
+    val note = state.showCountNote
     val lead = listOf(chips, newCount != null, note).count { it }
     Box(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
         LazyVerticalGrid(GridCells.Adaptive(columns), Modifier.fillMaxSize(), state = scroll,
@@ -311,7 +338,7 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
             }
             newCount?.let { count ->
                 item(key = "new", span = { GridItemSpan(maxLineSpan) }, contentType = "new") {
-                    NewRow(count, language, state::markAllSeen, Modifier.animateItem())
+                    NewRow(count, language, state::selectNew.takeIf { !state.selecting }, Modifier.animateItem())
                 }
             }
             if (note) item(key = "count-note", span = { GridItemSpan(maxLineSpan) }, contentType = "note") {
@@ -335,15 +362,42 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
     }
 }
 
-/** "12 new" and the way to clear them: new means new to Nezzel since the last visit, never unseen in WhatsApp. */
+/** The first scan: the grid's shape in plain tiles, so the tab never opens blank. No shimmer; it waits quietly. */
 @Composable
-private fun NewRow(count: Int, language: String, onMarkSeen: () -> Unit, modifier: Modifier) {
+private fun LoadingGrid() {
+    val columns = 104.dp * (1f + (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f) * .6f)
+    val description = stringResource(R.string.viewer_loading)
+    // A step above the plain container so the shape reads in dark theme too.
+    val tile = MaterialTheme.colorScheme.surfaceContainerHigh
+    LazyVerticalGrid(GridCells.Adaptive(columns), Modifier.widthIn(max = 720.dp).fillMaxSize()
+        .clearAndSetSemantics { contentDescription = description }, userScrollEnabled = false,
+        contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.l),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Box(Modifier.padding(top = Space.s).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                Box(Modifier.size(96.dp, 14.dp).clip(MaterialTheme.shapes.extraSmall).background(tile))
+            }
+        }
+        items(12) { Box(Modifier.aspectRatio(3f / 4f).clip(MaterialTheme.shapes.small).background(tile)) }
+    }
+}
+
+/** "12 new" and Select new: new means new to Nezzel since the last visit, never unseen in WhatsApp. A plain line, not a button. */
+@Composable
+private fun NewRow(count: Int, language: String, onSelectNew: (() -> Unit)?, modifier: Modifier) {
+    // 48dp tall with or without the button, so select mode (which hides it) moves nothing.
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        // The tiles' new dot, small: the same mark, so the line explains it.
+        Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
         Text(pluralStringResource(R.plurals.statuses_new_n, count, NezzelFormat.count(count, language)), Modifier.weight(1f),
-            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold))
-        // Nudged by the button's own padding so its label lines up with the grid's end edge.
-        TextButton(onClick = onMarkSeen, modifier = Modifier.offset(x = 12.dp).heightIn(min = 48.dp)) { Text(stringResource(R.string.statuses_mark_seen)) }
+            style = MaterialTheme.typography.titleSmall)
+        // Nudged by the button's own padding so its label lines up with the grid's end edge. In select mode it stays
+        // measured but unseen and silent, so the count wraps the same way and the row keeps its height at any text size.
+        TextButton(onClick = { onSelectNew?.invoke() }, enabled = onSelectNew != null, modifier = Modifier.offset(x = 12.dp).heightIn(min = 48.dp)
+            .then(if (onSelectNew == null) Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { } else Modifier)) {
+            Text(stringResource(R.string.statuses_select_new))
+        }
     }
 }
 
@@ -362,18 +416,18 @@ private fun CountNote(onDismiss: () -> Unit, modifier: Modifier) {
     }
 }
 
-/** "Today · 2:00 – 3:00 PM", "Yesterday", "Dec 3": time only, never who posted. */
+/** "6 – 9 PM" (today: the time alone), "Yesterday", "Dec 3": time only, never who posted. */
 @Composable
 private fun sectionLabel(time: SectionTime, language: String): String = when (time) {
-    is SectionTime.TodayHour -> {
+    is SectionTime.TodayHours -> {
         val zone = java.time.ZoneId.systemDefault()
-        val start = java.time.LocalDate.now(zone).atTime(time.hour, 0).atZone(zone)
-        // The last hour ends at 23:59 so the range never names tomorrow.
-        val end = if (time.hour == 23) start.plusMinutes(59) else start.plusHours(1)
-        stringResource(R.string.saved_today) + stringResource(R.string.separator) +
-            // No-break spaces: "8:00 – 9:00 PM" wraps as one piece, never leaving "PM" alone on a line.
-            NezzelFormat.timeRange(start.toInstant().toEpochMilli(), end.toInstant().toEpochMilli(), language)
-                .replace(' ', '\u00A0').replace('\u2009', '\u202F')
+        val day = java.time.LocalDate.now(zone)
+        val start = day.atTime(time.from, 0).atZone(zone).toInstant().toEpochMilli()
+        // A block that runs to midnight ends at 23:59, so the range never names tomorrow; its minutes then show.
+        (if (time.until >= 24) NezzelFormat.timeRange(start, day.atTime(23, 59).atZone(zone).toInstant().toEpochMilli(), language)
+        else NezzelFormat.hourRange(start, day.atTime(time.until, 0).atZone(zone).toInstant().toEpochMilli(), language))
+            // No-break spaces: "8 – 9 PM" wraps as one piece, never leaving "PM" alone on a line.
+            .replace(' ', '\u00A0').replace('\u2009', '\u202F')
     }
     is SectionTime.Day -> if (time.yesterday) stringResource(R.string.saved_yesterday)
         else NezzelFormat.shortDate(time.date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli(), language)
@@ -386,12 +440,13 @@ private fun sectionLabel(time: SectionTime, language: String): String = when (ti
 private fun SectionHeader(section: StatusSection, state: StatusesState, language: String, modifier: Modifier) {
     val label = sectionLabel(section.time, language)
     val count = pluralStringResource(R.plurals.statuses_count, section.items.size, NezzelFormat.count(section.items.size, language))
-    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).padding(top = Space.s), verticalAlignment = Alignment.CenterVertically,
+    // Padding outside the minimum height: the select-mode button fits inside it, so headers keep their height.
+    Row(modifier.fillMaxWidth().padding(top = Space.s).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         FlowRow(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
             horizontalArrangement = Arrangement.spacedBy(Space.s), itemVerticalAlignment = Alignment.CenterVertically) {
             Text(label, style = MaterialTheme.typography.titleSmall)
-            Text(count, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(count, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (state.selecting && state.sectionCanSelect(section.items)) {
             val text = stringResource(if (state.sectionSelected(section.items)) R.string.statuses_clear_selection else R.string.statuses_select_all)
@@ -416,19 +471,9 @@ private fun SeenBeforeLine(modifier: Modifier) {
 
 private const val FAST_SCROLL_MIN = 60
 
-/** The time a grid row stands for: its own status, or the first one under a header or line. */
-private fun entryTime(entries: List<GridEntry>, index: Int): Long? {
-    for (i in index until entries.size) when (val entry = entries[i]) {
-        is GridEntry.Status -> return entry.item.lastModifiedMillis
-        is GridEntry.Header -> return entry.section.items.firstOrNull()?.lastModifiedMillis
-        GridEntry.SeenBefore -> continue
-    }
-    return null
-}
-
 /**
  * A thumb on the end edge for long lists: it fades in while the grid scrolls and fades out a moment after; dragging it
- * jumps through the list and a bubble names the time under it. Hidden from TalkBack, which scrolls the grid itself.
+ * jumps through the list and a bubble names the section under it. Hidden from TalkBack, which scrolls the grid itself.
  */
 @Composable
 private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>, lead: Int, language: String) {
@@ -444,12 +489,11 @@ private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>,
     }
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(if (shown) 150 else 300, easing = FastOutSlowInEasing), label = "scroller")
     if (alpha == 0f && !shown) return
+    // One mapping both ways (fastScrollIndex / fastScrollFraction), so letting go never moves the thumb.
     val gridFraction by remember(grid) { derivedStateOf {
         val info = grid.layoutInfo
-        val scrollable = info.totalItemsCount - info.visibleItemsInfo.size
-        if (scrollable <= 0) 0f else (grid.firstVisibleItemIndex.toFloat() / scrollable).coerceIn(0f, 1f)
+        fastScrollFraction(grid.firstVisibleItemIndex, info.totalItemsCount, info.visibleItemsInfo.size)
     } }
-    val under by remember(entries) { derivedStateOf { (dragFraction * entries.lastIndex).roundToInt().coerceIn(0, entries.lastIndex) } }
     val thumbHeight = 56.dp
     BoxWithConstraints(Modifier.align(Alignment.TopEnd).fillMaxHeight().padding(vertical = Space.s).clearAndSetSemantics { }
         .graphicsLayer { this.alpha = alpha }) {
@@ -458,10 +502,10 @@ private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>,
         Row(Modifier.align(Alignment.TopEnd).offset {
             IntOffset(0, ((if (dragging) dragFraction else gridFraction) * track).roundToInt())
         }, verticalAlignment = Alignment.CenterVertically) {
-            if (dragging) entryTime(entries, under)?.let { time ->
+            if (dragging) entrySection(entries, grid.firstVisibleItemIndex - lead)?.let { section ->
                 Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = 3.dp) {
-                    Text(NezzelFormat.checkedAt(time, language), Modifier.padding(horizontal = Space.m, vertical = Space.s),
+                    Text(sectionLabel(section.time, language), Modifier.padding(horizontal = Space.m, vertical = Space.s),
                         style = MaterialTheme.typography.labelLarge)
                 }
             }
@@ -473,7 +517,8 @@ private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>,
                 ) { change, dy ->
                     change.consume()
                     dragFraction = (dragFraction + dy / track).coerceIn(0f, 1f)
-                    val target = lead + (dragFraction * entries.lastIndex).roundToInt()
+                    val info = grid.layoutInfo
+                    val target = fastScrollIndex(dragFraction, info.totalItemsCount, info.visibleItemsInfo.size)
                     scope.launch { grid.scrollToItem(target) }
                 }
             }, contentAlignment = Alignment.CenterEnd) {
@@ -619,16 +664,33 @@ private fun rememberDuration(item: StatusItem, media: StatusMedia): Long? =
 
 /** "Video, 0:15, saved": kind, duration when known, then the marks. */
 @Composable
-private fun describe(item: StatusItem, duration: Long?): String = listOfNotNull(
+private fun describe(item: StatusItem, duration: Long?, saving: Boolean): String = listOfNotNull(
     stringResource(if (item.isVideo) R.string.statuses_video else R.string.statuses_photo),
     duration?.let { NezzelFormat.isolate(NezzelFormat.durationMillis(it)) },
     stringResource(R.string.statuses_saved).takeIf { item.saved },
+    stringResource(R.string.statuses_saving).takeIf { saving && !item.saved },
     stringResource(R.string.statuses_new).takeIf { item.isNew },
 ).joinToString(stringResource(R.string.separator))
 
 /**
+ * Pops a Saved mark from 0.8 to full size when it appears on a status that was showing (not on one scrolled in saved).
+ * Read in a graphicsLayer, so it costs no recomposition; with animations off it simply appears.
+ */
+@Composable
+private fun rememberSavedPop(saved: Boolean): Animatable<Float, AnimationVector1D> {
+    val reduced = LocalReducedMotion.current
+    val pop = remember { Animatable(1f) }
+    var was by remember { mutableStateOf(saved) }
+    LaunchedEffect(saved) {
+        if (saved && !was && !reduced) { pop.snapTo(.8f); pop.animateTo(1f, tween(Motion.STATE, easing = Motion.EaseOut)) }
+        was = saved
+    }
+    return pop
+}
+
+/**
  * One status: the picture previews on tap (picks in select mode) and Save is its own touch target on the picture's
- * corner, so saving needs no preview. Save, then Saving, then Saved.
+ * corner, so saving needs no preview. Save, then Saving, then Saved. For TalkBack the tile is one stop, Save its action.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -636,11 +698,18 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
                        onClick: () -> Unit, onLongClick: () -> Unit, onSave: () -> Unit) {
     val thumb = rememberCachedThumbnail(ThumbnailCache.key(item.uri, 320, item.sizeBytes, item.lastModifiedMillis)) { media.thumbnail(item, 320) }
     val duration = rememberDuration(item, media)
-    val description = describe(item, duration)
+    val description = describe(item, duration, saving)
     val shape = MaterialTheme.shapes.small
     val primary = MaterialTheme.colorScheme.primary
     val pickable = !item.saved && !saving
-    Box(Modifier.aspectRatio(9f / 14f)) {
+    val reduced = LocalReducedMotion.current
+    // Picked tiles settle in a little, so the choice reads before the check does.
+    val scale by animateFloatAsState(if (selected) .92f else 1f,
+        motionSpec(reduced, spring(dampingRatio = Spring.DampingRatioMediumBouncy * 1.4f, stiffness = Spring.StiffnessMedium)), label = "tile")
+    val pop = rememberSavedPop(item.saved)
+    val saveLabel = stringResource(R.string.statuses_save)
+    val canSave = !item.saved && !saving && !selecting
+    Box(Modifier.aspectRatio(3f / 4f).graphicsLayer { scaleX = scale; scaleY = scale }) {
         Box(Modifier.fillMaxSize().clip(shape)
             .then(if (selected) Modifier.border(3.dp, primary, shape) else Modifier)
             .combinedClickable(onClickLabel = stringResource(if (selecting) R.string.statuses_select else R.string.statuses_preview),
@@ -649,6 +718,7 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 if (selecting && pickable) this.selected = selected
+                if (canSave) customActions = listOf(CustomAccessibilityAction(saveLabel) { onSave(); true })
             }) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.secondaryContainer) {
                 val loaded = thumb
@@ -658,8 +728,9 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
                 }
             }
             // Marks: new at top-start, the selection circle at top-end, duration at bottom-start.
-            if (item.isNew && !selecting) Box(Modifier.align(Alignment.TopStart).padding(Space.s).size(12.dp).clip(CircleShape)
-                .background(Color.White).padding(2.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
+            // The new dot: a dark ring keeps it visible on light and busy pictures alike.
+            if (item.isNew && !selecting) Box(Modifier.align(Alignment.TopStart).padding(Space.s).size(14.dp).clip(CircleShape)
+                .background(Color.Black.copy(alpha = .5f)).padding(1.5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
             if (selecting && pickable) SelectCircle(selected, Modifier.align(Alignment.TopEnd).padding(Space.xs))
             duration?.let {
                 TileLabel(Modifier.align(Alignment.BottomStart)) {
@@ -667,28 +738,29 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
                 }
             }
             // A saved mark on the picture (an icon and a word, never a check circle, so it can't read as selected).
-            if (item.saved) TileLabel(Modifier.align(Alignment.BottomEnd).testTag("status-saved")) {
+            if (item.saved) TileLabel(Modifier.align(Alignment.BottomEnd).testTag("status-saved")
+                .graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f) }) {
                 Icon(painterResource(R.drawable.ic_download_done), null, Modifier.size(12.dp))
                 Text(stringResource(R.string.statuses_saved), style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
         }
-        if (!item.saved) CornerSave(saving, onSave, Modifier.align(Alignment.BottomEnd))
+        // In select mode the whole tile picks: no second target on it.
+        if (!item.saved && !selecting) CornerSave(saving, onSave, Modifier.align(Alignment.BottomEnd))
     }
 }
 
-/** Save: a round button on the picture's bottom-end corner, 48dp to touch. */
+/**
+ * Save: a quiet dark circle on the picture's bottom-end corner, 48dp to touch. White on a scrim reads on any picture
+ * without shouting on every tile; teal is kept for selection. Silent for TalkBack: the tile offers Save as an action.
+ */
 @Composable
 private fun CornerSave(saving: Boolean, onSave: () -> Unit, modifier: Modifier) {
-    val label = stringResource(if (saving) R.string.statuses_saving else R.string.statuses_save)
-    // The ripple stays round like the button it surrounds.
-    Box(modifier.size(48.dp).clip(CircleShape).clickable(enabled = !saving, role = Role.Button, onClick = onSave)
-        .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-        Surface(Modifier.size(36.dp), shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.onPrimaryContainer, shadowElevation = 2.dp) {
-            Box(contentAlignment = Alignment.Center) {
-                if (saving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
-                else Icon(painterResource(R.drawable.ic_download), null, Modifier.size(20.dp))
-            }
+    Box(modifier.size(48.dp).testTag("status-save").clearAndSetSemantics { }, contentAlignment = Alignment.Center) {
+        // The ripple stays round like the button it surrounds.
+        Box(Modifier.matchParentSize().clip(CircleShape).clickable(enabled = !saving, onClick = onSave))
+        Box(Modifier.size(32.dp).clip(CircleShape).background(Color.Black.copy(alpha = .45f)), contentAlignment = Alignment.Center) {
+            if (saving) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+            else Icon(painterResource(R.drawable.ic_download), null, Modifier.size(18.dp), tint = Color.White)
         }
     }
 }
@@ -719,7 +791,7 @@ private fun SelectionBar(state: StatusesState, language: String) {
         Row(Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets).heightIn(min = 64.dp).padding(horizontal = Space.xs),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = state::exitSelect, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.Close, stringResource(R.string.saved_selection_close)) }
-            Text(pluralStringResource(R.plurals.saved_selected, count, NezzelFormat.count(count, language)),
+            Text(pluralStringResource(R.plurals.statuses_selected, count, NezzelFormat.count(count, language)),
                 Modifier.weight(1f).padding(vertical = Space.s).semantics { heading(); liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             // Select all covers what is shown here: this account and filter, not saved yet.
@@ -785,19 +857,25 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
             val next = if (item.saved) items.indexOf(item).let { at -> items.drop(at + 1) + items.take(at.coerceAtLeast(0)) }
                 .firstOrNull { !it.saved && it.uri !in state.pending } else null
             val go = LocalViewerGo.current
-            if (next != null) {
-                // White like the bar's other icons: the viewer is always dark, whatever the theme.
-                Icon(Icons.Default.Check, stringResource(R.string.statuses_saved), Modifier.padding(horizontal = Space.xs), tint = Color.White)
+            val pop = key(item.uri) { rememberSavedPop(item.saved) }
+            if (item.saved) {
+                // One saved state everywhere: the check and the word, white like the bar (the viewer is always dark).
+                Row(Modifier.heightIn(min = 48.dp).padding(horizontal = Space.s).semantics(mergeDescendants = true) {}
+                    .graphicsLayer { scaleX = pop.value; scaleY = pop.value },
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                    Icon(Icons.Default.Check, null, Modifier.size(18.dp), tint = Color.White)
+                    Text(stringResource(R.string.statuses_saved), style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1)
+                }
                 // Gives way to Share and Open with on narrow screens and large text: it shortens, they keep their size.
                 // Weighted well above the bar's spacer (1f) so it takes nearly all the free width before shortening.
-                TextButton(onClick = { go(next.uri) }, modifier = Modifier.weight(8f, fill = false).heightIn(min = 48.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White)) {
-                    Text(stringResource(R.string.statuses_next_unsaved), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (next != null) TextButton(onClick = { go(next.uri) }, modifier = Modifier.weight(8f, fill = false).heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    contentPadding = ButtonDefaults.TextButtonWithIconContentPadding) {
+                    // Two lines before it shortens: Arabic, French and large text keep the whole label.
+                    Text(stringResource(R.string.statuses_next_unsaved), Modifier.weight(1f, fill = false), maxLines = 2,
+                        overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(ButtonDefaults.IconSize))
                 }
-            } else if (item.saved) Row(Modifier.heightIn(min = 48.dp).padding(horizontal = Space.s).semantics(mergeDescendants = true) {},
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primaryContainer)
-                Text(stringResource(R.string.statuses_saved), style = MaterialTheme.typography.labelLarge)
             } else TextButton(onClick = { state.save(listOf(item)) }, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = .8f))) {
                 if (saving) {

@@ -493,7 +493,7 @@
     </plurals>
     <string name="statuses_photo">Photo</string>
     <string name="statuses_video">Vidéo</string>
-    <string name="statuses_save_failed">Échec de l’enregistrement. Réessayez.</string>
+    <string name="statuses_save_failed">Échec de l’enregistrement</string>
     <string name="statuses_select">Sélectionner</string>
     <plurals name="statuses_save_n">
         <item quantity="one">Enregistrer %1$s</item>
