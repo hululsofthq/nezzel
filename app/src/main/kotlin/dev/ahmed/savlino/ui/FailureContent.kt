@@ -36,13 +36,15 @@ import dev.ahmed.savlino.ui.theme.Space
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun FailureContent(@StringRes title: Int, @StringRes body: Int?, host: String?, onRetry: (() -> Unit)?,
-    onPasteAnother: ((String?) -> Unit)?, onDismiss: () -> Unit, secondary: (@Composable () -> Unit)? = null) {
+    onPasteAnother: ((String?) -> Unit)?, onDismiss: () -> Unit, secondary: (@Composable () -> Unit)? = null,
+    /** False for a refusal that is not an error (an adult site, owner 2026-12-06): no red glyph, just the words. */
+    alert: Boolean = true) {
     val context = LocalContext.current
     Column(Modifier.testTag("failure_content"), verticalArrangement = Arrangement.spacedBy(Space.m)) {
         Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
             horizontalArrangement = Arrangement.spacedBy(Space.inline), verticalAlignment = Alignment.CenterVertically) {
             // A bare glyph in the error colour; the colour is the signal, a tile around it was only decoration.
-            Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.error)
+            if (alert) Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.error)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                 Text(stringResource(title), style = MaterialTheme.typography.titleMedium)
                 host?.let {

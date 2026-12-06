@@ -474,7 +474,8 @@ private fun InspectionError(error: DownloadError, host: String?, onRetry: () -> 
     val retry = error in RETRYABLE_INSPECTION
     // Every link fails the same way while the engine is unavailable, so another link is no way out.
     FailureContent(title, body, host, onRetry.takeIf { retry },
-        onPasteAnother.takeIf { error != DownloadError.EngineUnavailable }, onDismiss, secondary)
+        onPasteAnother.takeIf { error != DownloadError.EngineUnavailable }, onDismiss, secondary,
+        alert = error != DownloadError.AdultBlocked)
 }
 
 private val RETRYABLE_INSPECTION = setOf(DownloadError.EngineUnavailable, DownloadError.Offline, DownloadError.Network, DownloadError.FormatExpired,
