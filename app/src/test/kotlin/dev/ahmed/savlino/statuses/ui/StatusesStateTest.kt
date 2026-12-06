@@ -361,4 +361,97 @@ class StatusesStateTest {
         state.save(items); advanceUntilIdle()
         assertEquals(StatusEvent.Batch(saved = 2, notSaved = 1, noSpace = true), state.events.first())
     }
+
+    // Sections, the new line and section select-all (owner 2026-12-06: hundreds of statuses a day).
+
+    private fun at(n: Int, iso: String, saved: Boolean = false) =
+        item(n, false, saved = saved).copy(lastModifiedMillis = java.time.Instant.parse(iso).toEpochMilli())
+
+    @Test fun todayGoesByHourAndOlderByDayInThePhonesZone() {
+        val zone = java.time.ZoneId.of("Africa/Nouakchott") // UTC+0
+        val now = java.time.Instant.parse("2026-12-06T15:30:00Z").toEpochMilli()
+        val items = listOf(at(1, "2026-12-07T01:00:00Z"), at(2, "2026-12-06T14:59:59Z"), at(3, "2026-12-06T14:00:00Z"),
+            at(4, "2026-12-06T13:59:59Z"), at(5, "2026-12-06T00:00:00Z"), at(6, "2026-12-05T23:59:59Z"),
+            at(7, "2026-12-04T10:00:00Z"), item(8, false).copy(lastModifiedMillis = null))
+        val sections = statusSections(items, now, zone)
+        assertEquals(listOf(SectionTime.TodayHour(23), SectionTime.TodayHour(14), SectionTime.TodayHour(13), SectionTime.TodayHour(0),
+            SectionTime.Day(java.time.LocalDate.of(2026, 12, 5), yesterday = true),
+            SectionTime.Day(java.time.LocalDate.of(2026, 12, 4), yesterday = false), SectionTime.Unknown), sections.map { it.time })
+        assertEquals(listOf(1, 2, 1, 1, 1, 1, 1), sections.map { it.items.size })
+        assertEquals("every status lands in exactly one section", items, sections.flatMap { it.items })
+
+        // The same instants seen from UTC+1 move across midnight: 23:59:59 yesterday becomes 00:59:59 today.
+        val paris = statusSections(items, now, java.time.ZoneId.of("Europe/Paris"))
+        assertEquals(SectionTime.TodayHour(0), paris.first { it.items.any { item -> item.uri == items[5].uri } }.time)
+        assertEquals(SectionTime.TodayHour(1), paris.first { it.items.any { item -> item.uri == items[4].uri } }.time)
+    }
+
+    @Test fun seenLineSitsWhereTheNewOnesEnd() {
+        val zone = java.time.ZoneId.of("UTC")
+        val now = java.time.Instant.parse("2026-12-06T15:30:00Z").toEpochMilli()
+        val items = listOf(at(1, "2026-12-06T15:10:00Z"), at(2, "2026-12-06T15:00:00Z"), at(3, "2026-12-06T14:30:00Z"),
+            at(4, "2026-12-06T14:10:00Z"))
+        val sections = statusSections(items, now, zone)
+        val mark = java.time.Instant.parse("2026-12-06T14:30:00Z").toEpochMilli()
+        fun shape(entries: List<GridEntry>) = entries.map { when (it) { is GridEntry.Header -> "H"; GridEntry.SeenBefore -> "|"; is GridEntry.Status -> "s" } }
+        assertEquals("a section that starts at the line gets it above its header", listOf("H", "s", "s", "|", "H", "s", "s"), shape(gridEntries(sections, mark)))
+        assertEquals(listOf("H", "s", "|", "s", "H", "s", "s"), shape(gridEntries(sections, java.time.Instant.parse("2026-12-06T15:05:00Z").toEpochMilli())))
+        assertEquals("no mark yet: no line", listOf("H", "s", "s", "H", "s", "s"), shape(gridEntries(sections, null)))
+        assertNull("all new: no line", newBoundary(items, 0L))
+        assertNull("none new: no line", newBoundary(items, Long.MAX_VALUE))
+    }
+
+    @Test fun newMeansNewerThanWhatAnEarlierVisitShowed() = runTest {
+        val visits = MemoryStatusVisits()
+        val library = FakeStatusLibrary(ready(listOf(item(2, false), item(3, true))))
+        val state = StatusesState(library, this, visits = visits)
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        assertEquals("a first visit marks nothing new", 0, state.newCount)
+        assertEquals(item(2, false).lastModifiedMillis, visits.seenUpTo)
+
+        state.setActive(false)
+        library.access = ready(listOf(item(0, true), item(1, false), item(2, false), item(3, true)))
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        assertEquals(2, state.newCount)
+        assertEquals(2, newBoundary(state.visible, state.seenMark))
+        state.refresh(); advanceUntilIdle()
+        assertEquals("a rescan in the same visit keeps them new", 2, state.newCount)
+
+        state.markAllSeen()
+        assertEquals(0, state.newCount)
+        state.setActive(false); state.setActive(true)
+        assertEquals("and the next visit too", 0, state.newCount)
+    }
+
+    @Test fun aRescanWhileTheTabIsHiddenMarksNothingSeen() = runTest {
+        val visits = MemoryStatusVisits().apply { seenUpTo = item(3, false).lastModifiedMillis }
+        val state = StatusesState(FakeStatusLibrary(ready(listOf(item(1, false), item(3, false)))), this, visits = visits)
+        state.refresh(); advanceUntilIdle()
+        assertEquals(item(3, false).lastModifiedMillis, visits.seenUpTo)
+    }
+
+    @Test fun countNoteShowsUntilRead() = runTest {
+        val visits = MemoryStatusVisits()
+        val state = StatusesState(FakeStatusLibrary(ready()), this, visits = visits).also { it.refresh(); advanceUntilIdle() }
+        assertTrue(state.showCountNote)
+        state.dismissCountNote()
+        assertFalse(state.showCountNote)
+        assertTrue(visits.noteDismissed)
+        assertFalse(StatusesState(FakeStatusLibrary(ready()), this, visits = visits).also { it.refresh(); advanceUntilIdle() }.showCountNote)
+    }
+
+    @Test fun sectionSelectAllPicksOnlyWhatCanStillBeSavedAndTogglesOff() = runTest {
+        val state = loaded(FakeStatusLibrary(ready()))
+        val section = state.visible.take(5) // two new videos, a new photo, a saved photo, a video
+        state.toggle(state.visible[4]) // the unsaved video in the section, picked by hand first
+        state.toggleSection(section)
+        assertEquals(section.filter { !it.saved }.map { it.uri }.toSet(), state.selection)
+        assertTrue(state.sectionSelected(section))
+        state.toggleSection(section)
+        assertTrue(state.selection.isEmpty())
+        assertFalse(state.sectionCanSelect(state.visible.filter { it.saved }))
+        state.filter = StatusFilter.PHOTOS
+        state.toggleSection(section)
+        assertTrue("never reaches past what is shown", state.selection.all { uri -> state.visible.any { it.uri == uri } })
+    }
 }

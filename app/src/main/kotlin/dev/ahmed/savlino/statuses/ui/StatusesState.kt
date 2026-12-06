@@ -27,6 +27,20 @@ data class AccountSummary(val source: StatusSource, val total: Int, val newCount
 
 const val PREVIEW_COUNT = 4
 
+/**
+ * Kept on this phone only, no background work: the newest status time shown on an earlier visit to the tab ("new"
+ * means new to Nezzel, never unseen in WhatsApp), and whether the count note was read.
+ */
+interface StatusVisits {
+    var seenUpTo: Long?
+    var noteDismissed: Boolean
+}
+
+class MemoryStatusVisits : StatusVisits {
+    override var seenUpTo: Long? = null
+    override var noteDismissed = false
+}
+
 /** One-shot messages for the screen's snackbar or picker; never carries names or URIs into logs. */
 sealed interface StatusEvent {
     /** Exactly one file saved and nothing failed: the snackbar can open it. */
@@ -46,7 +60,17 @@ sealed interface StatusEvent {
  * Filter, account and hide-saved apply to what is shown; selection holds URIs and never reaches past what is shown.
  * Confirmed copies run one at a time in [scope] and finish across tab switches and rotation.
  */
-class StatusesState(private val library: StatusLibrary?, private val scope: CoroutineScope, opened: StatusSource? = null) {
+class StatusesState(private val library: StatusLibrary?, private val scope: CoroutineScope, opened: StatusSource? = null,
+                    private val visits: StatusVisits? = null) {
+    /**
+     * With [visits], new means newer than the mark taken when this visit began; null before any earlier visit, so a
+     * first visit shows nothing as new. Without it, the library's own mark stands.
+     */
+    var seenMark by mutableStateOf<Long?>(null); private set
+    private var noteDismissedState by mutableStateOf(visits?.noteDismissed ?: true)
+    /** The calm one-time note that WhatsApp may show more than it kept on this phone. */
+    val showCountNote get() = !noteDismissedState && (ready?.items?.isNotEmpty() == true)
+    fun dismissCountNote() { noteDismissedState = true; visits?.noteDismissed = true }
     /** Null until the first load ends (or forever without a library). */
     var access by mutableStateOf<StatusAccess?>(null); private set
     var wrongFolder by mutableStateOf(false); private set
@@ -93,7 +117,8 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     val accounts: List<AccountSummary> get() = ready?.let { ready ->
         ready.sources.map { source ->
             val items = ready.items.filter { it.source == source }
-            AccountSummary(source, items.size, items.count { it.isNew }, items.take(PREVIEW_COUNT))
+            val marked = items.map(::marked)
+            AccountSummary(source, items.size, marked.count { it.isNew }, items.take(PREVIEW_COUNT))
         }
     }.orEmpty()
     private val accountItems get() = ready?.items.orEmpty().map(::marked).let { items ->
@@ -120,7 +145,43 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     val allSelected get() = selectable.let { items -> items.isNotEmpty() && items.all { it.uri in selection } }
     val selectedItems get() = selectable.filter { it.uri in selection }
 
-    private fun marked(item: StatusItem) = if (item.uri in savedNow && !item.saved) item.copy(saved = true, isNew = false) else item
+    private fun marked(item: StatusItem): StatusItem {
+        val saved = item.saved || item.uri in savedNow
+        val new = if (visits == null) item.isNew else seenMark.let { mark ->
+            mark != null && (item.lastModifiedMillis ?: Long.MIN_VALUE) > mark
+        }
+        val isNew = new && !saved
+        return if (saved == item.saved && isNew == item.isNew) item else item.copy(saved = saved, isNew = isNew)
+    }
+
+    /** Remembers the newest status this visit showed, so the next visit marks only newer ones. Only while the tab shows. */
+    private fun recordSeen() {
+        val visits = visits ?: return
+        if (!active) return
+        val newest = newestTime(ready?.items.orEmpty()) ?: return
+        if (visits.seenUpTo.let { it == null || newest > it }) visits.seenUpTo = newest
+    }
+
+    /** Mark all seen: nothing shown now stays new, on this visit or the next. */
+    fun markAllSeen() {
+        val newest = newestTime(ready?.items.orEmpty()) ?: return
+        seenMark = newest
+        visits?.let { if (it.seenUpTo.let { stored -> stored == null || newest > stored }) it.seenUpTo = newest }
+    }
+
+    /** Section select-all: every status in [items] that can still be picked; with all of them picked, it clears them. */
+    fun toggleSection(items: List<StatusItem>) {
+        val pickable = sectionPickable(items)
+        if (pickable.isEmpty()) return
+        selecting = true
+        selection = if (pickable.all { it in selection }) selection - pickable else selection + pickable
+    }
+    fun sectionSelected(items: List<StatusItem>) = sectionPickable(items).let { it.isNotEmpty() && it.all { uri -> uri in selection } }
+    fun sectionCanSelect(items: List<StatusItem>) = sectionPickable(items).isNotEmpty()
+    private fun sectionPickable(items: List<StatusItem>): Set<android.net.Uri> {
+        val shown = selectable.mapTo(HashSet()) { it.uri }
+        return items.mapNotNullTo(HashSet()) { it.uri.takeIf { uri -> uri in shown } }
+    }
 
     private var loadedAt = Long.MIN_VALUE
 
@@ -158,6 +219,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
                 }
             }
             preview = preview?.let { shown -> items.firstOrNull { it.uri == shown.uri } }
+            recordSeen()
             countReady()
         }
     }
@@ -171,7 +233,13 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     fun setActive(shown: Boolean) {
         if (shown == active) return
         active = shown
-        if (shown) { visit++; countReady() } else exitSelect()
+        if (shown) {
+            visit++
+            // The mark for this whole visit is what earlier visits saw; then what this one shows counts as seen.
+            if (visits != null) seenMark = visits.seenUpTo
+            recordSeen()
+            countReady()
+        } else exitSelect()
     }
 
     /** Once per visit, when the tab shows at least one status that isn't saved. */

@@ -96,6 +96,8 @@ class StatusesScreenTest {
     }
 
     @Test fun gridMarksNewSavedAndDurationForTalkBack() {
+        // An earlier visit showed up to the fourth status: the three above it are new to Nezzel.
+        dev.ahmed.savlino.locale.AppPreferences(activity).statusVisits.seenUpTo = item(4, false).lastModifiedMillis
         show(FakeStatusLibrary(ready()))
         compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_new_n, 3, "3")).assertExists()
         tiles(R.string.statuses_video).assertCountEquals(5)
