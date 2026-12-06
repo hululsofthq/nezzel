@@ -74,14 +74,11 @@ class HomeSemanticsTest {
             val links = controller.get().links
             links.automaticOptions = true
             // Paste/Share of several links opens the Download-all sheet; the one-by-one card stays for the clipboard suggestion.
-            // Clipboard setup finishes off the main thread; offer until the suggestion lands.
-            repeat(50) {
-                if (links.text.isEmpty()) {
-                    links.clipboardForeground = true // Robolectric windows never report focus.
-                    links.suggest(true, true, true) { "https://youtu.be/first https://example.org/second?secret=private https://third.org/third" }
-                    semantics(controller.get())
-                }
-            }
+            // Clipboard setup finishes off the main thread: wait in real time (a fixed loop count raced it under load).
+            links.clipboardForeground = true // Robolectric windows never report focus.
+            awaitClipboardReady(links)
+            links.suggest(true, true, true) { "https://youtu.be/first https://example.org/second?secret=private https://third.org/third" }
+            semantics(controller.get())
             assertEquals("https://youtu.be/first", links.text)
             links.dismissOptions()
             val nodes = semantics(controller.get())
