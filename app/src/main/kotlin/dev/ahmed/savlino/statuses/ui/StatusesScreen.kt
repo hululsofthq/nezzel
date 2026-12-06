@@ -95,6 +95,10 @@ import dev.ahmed.savlino.ui.nav.rememberTabResource
 import dev.ahmed.savlino.ui.ThumbnailCache
 import dev.ahmed.savlino.ui.rememberCachedThumbnail
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.draw.drawBehind
 import kotlinx.coroutines.launch
 import dev.ahmed.savlino.R
 import dev.ahmed.savlino.downloads.ScreenHeader
@@ -209,7 +213,9 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                     if (selecting) SelectionBar(state, language)
                     else if (ready != null && page != null) AccountBar(state, ready, page, media, language)
                     // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
-                    else ScreenHeader(stringResource(R.string.statuses_tab)) { if (ready != null && ready.sources.size <= 1) SelectAction(state) }
+                    else ScreenHeader(stringResource(R.string.statuses_tab)) {
+                        if (ready != null && ready.sources.size <= 1) { SortAction(state); SelectAction(state) }
+                    }
                 }
             }
         },
@@ -328,32 +334,27 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
     // Columns follow the text size: three at 100%, two from about 130%, so Save stays whole in every language.
     val columns = 104.dp * (1f + (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f) * .6f)
     // Sections are cut on the clock of this list; a new scan (every resume) moves "today" along.
-    val sections = remember(items) { statusSections(items, System.currentTimeMillis()) }
-    val entries = remember(sections, state.seenMark) { gridEntries(sections, state.seenMark) }
-    val chips = state.showFilters || state.showHideSaved
+    // Time sections only make sense in time order; by length or size the grid is flat.
+    val byTime = state.sort == StatusSort.NEWEST
+    val sections = remember(items, byTime) { if (byTime) statusSections(items, System.currentTimeMillis()) else emptyList() }
+    val entries = remember(items, sections, byTime, state.seenMark) { if (byTime) gridEntries(sections, state.seenMark) else flatEntries(items) }
+    // A new order starts from its top.
+    LaunchedEffect(state, scroll) { snapshotFlow { state.sort }.drop(1).collect { scroll.scrollToItem(0) } }
+    val chips = state.showFilters || state.showHideDone || state.showVideoFilters
+    val checking = state.checkingFacts
     // These rows stay in select mode, so the grid never jumps under the finger that started it.
     val newCount = state.newCount.takeIf { it > 0 }
     val note = state.showCountNote
-    val lead = listOf(chips, newCount != null, note).count { it }
+    val lead = listOf(chips, checking, newCount != null, note).count { it }
     Box(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
         LazyVerticalGrid(GridCells.Adaptive(columns), Modifier.fillMaxSize(), state = scroll,
             contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.l),
             horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             if (chips) item(key = "chips", span = { GridItemSpan(maxLineSpan) }) {
-                // One row that scrolls under the grid gutter instead of wrapping (Arabic, large text), like Downloads.
-                Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter).padding(bottom = Space.xs),
-                    horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
-                    if (state.showFilters) StatusFilter.entries.forEach { filter ->
-                        Chip(state.filter == filter, stringResource(when (filter) {
-                            StatusFilter.ALL -> R.string.statuses_filter_all
-                            StatusFilter.PHOTOS -> R.string.statuses_filter_photos
-                            StatusFilter.VIDEOS -> R.string.statuses_filter_videos
-                        })) { state.filter = filter }
-                    }
-                    // A toggle, not a fourth filter: set apart, and ticked while on.
-                    if (state.showFilters && state.showHideSaved) VerticalDivider(Modifier.height(24.dp))
-                    if (state.showHideSaved) Chip(state.hideSaved, stringResource(R.string.statuses_hide_saved), check = true) { state.hideSaved = !state.hideSaved }
-                }
+                FilterRows(state, language)
+            }
+            if (checking) item(key = "checking", span = { GridItemSpan(maxLineSpan) }, contentType = "checking") {
+                CheckingLine(Modifier.animateItem())
             }
             newCount?.let { count ->
                 item(key = "new", span = { GridItemSpan(maxLineSpan) }, contentType = "new") {
@@ -370,7 +371,7 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
                     GridEntry.SeenBefore -> SeenBeforeLine(Modifier.animateItem())
                     is GridEntry.Status -> Box(Modifier.animateItem()) {
                         val item = entry.item
-                        StatusTile(item, media, state.selecting, item.uri in state.selection, item.uri in state.pending,
+                        StatusTile(item, media, item.done, state.selecting, item.uri in state.selection, item.uri in state.pending,
                             onClick = { if (state.selecting) state.toggle(item) else state.openPreview(item) }, onLongClick = { state.toggle(item) },
                             onSave = { state.save(listOf(item)) })
                     }
@@ -378,6 +379,57 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
             }
         }
         FastScroller(scroll, entries, lead, language)
+    }
+}
+
+/**
+ * All · Photos · Videos and the Hide done toggle on one line; under Videos a second line refines by length or sound.
+ * Each line scrolls under the grid gutter instead of wrapping (Arabic, large text), like Downloads.
+ */
+@Composable
+private fun FilterRows(state: StatusesState, language: String) {
+    val reduced = LocalReducedMotion.current
+    Column(Modifier.padding(bottom = Space.xs)) {
+        if (state.showFilters || state.showHideDone) Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
+            horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+            if (state.showFilters) StatusFilter.entries.forEach { filter ->
+                Chip(state.filter == filter, stringResource(when (filter) {
+                    StatusFilter.ALL -> R.string.statuses_filter_all
+                    StatusFilter.PHOTOS -> R.string.statuses_filter_photos
+                    StatusFilter.VIDEOS -> R.string.statuses_filter_videos
+                })) { state.filter = filter }
+            }
+            // A toggle, not a fourth filter: set apart, and ticked while on.
+            if (state.showFilters && state.showHideDone) VerticalDivider(Modifier.height(24.dp))
+            if (state.showHideDone) Chip(state.hideDone, stringResource(R.string.statuses_hide_done), check = true) { state.hideDone = !state.hideDone }
+        }
+        AnimatedVisibility(state.showVideoFilters,
+            enter = if (reduced) EnterTransition.None else expandVertically(tween(Motion.STATE, easing = Motion.EaseOut)) + fadeIn(tween(Motion.STATE)),
+            exit = if (reduced) ExitTransition.None else shrinkVertically(tween(Motion.STATE, easing = Motion.EaseOut)) + fadeOut(tween(Motion.FADE_OUT))) {
+            val seconds = NezzelFormat.count((SHORT_VIDEO_MS / 1000).toInt(), language)
+            Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
+                horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+                listOf(VideoFilter.SHORT to stringResource(R.string.statuses_filter_short, seconds),
+                    VideoFilter.LONG to stringResource(R.string.statuses_filter_long, seconds),
+                    VideoFilter.SOUND to stringResource(R.string.statuses_filter_sound)).forEach { (filter, label) ->
+                    // One refinement at a time; the chosen one again goes back to every video.
+                    Chip(state.videoFilter == filter, label, check = true) {
+                        state.videoFilter = if (state.videoFilter == filter) VideoFilter.ANY else filter
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** While lengths and sound are still being read, a length/sound view says it may grow. Quiet, no count. */
+@Composable
+private fun CheckingLine(modifier: Modifier) {
+    Row(modifier.fillMaxWidth().heightIn(min = 40.dp).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        Text(stringResource(R.string.statuses_checking_videos), style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -489,6 +541,8 @@ private fun SeenBeforeLine(modifier: Modifier) {
 }
 
 private const val FAST_SCROLL_MIN = 60
+/** How far a done status fades back: a 45% veil of the page colour, so the picture still reads in light and dark. */
+private const val DONE_DIM = .45f
 
 /**
  * A thumb on the end edge for long lists: it fades in while the grid scrolls and fades out a moment after; dragging it
@@ -666,7 +720,33 @@ private fun AccountBar(state: StatusesState, access: StatusAccess.Ready, source:
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        SortAction(state)
         SelectAction(state)
+    }
+}
+
+/** Newest, Longest or Biggest: a small menu behind one icon, only while there is more than one status to order. */
+@Composable
+private fun SortAction(state: StatusesState) {
+    if (state.showAccountList || (state.access as? StatusAccess.Ready)?.items.orEmpty().size < 2) return
+    var open by remember { mutableStateOf(false) }
+    fun label(value: StatusSort) = when (value) {
+        StatusSort.NEWEST -> R.string.saved_sort_newest
+        StatusSort.LONGEST -> R.string.statuses_sort_longest
+        StatusSort.BIGGEST -> R.string.saved_sort_largest
+    }
+    Box {
+        IconButton(onClick = { open = true }, modifier = Modifier.size(48.dp)) {
+            Icon(painterResource(R.drawable.ic_ms_sort), stringResource(R.string.statuses_sort_accessibility, stringResource(label(state.sort))))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            StatusSort.entries.forEach { choice ->
+                DropdownMenuItem(text = { Text(stringResource(label(choice))) },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { selected = choice == state.sort },
+                    trailingIcon = { if (choice == state.sort) Icon(Icons.Default.Check, null) },
+                    onClick = { open = false; state.sort = choice })
+            }
+        }
     }
 }
 
@@ -696,6 +776,7 @@ private fun describe(item: StatusItem, duration: Long?, saving: Boolean): String
     stringResource(if (item.isVideo) R.string.statuses_video else R.string.statuses_photo),
     duration?.let { NezzelFormat.isolate(NezzelFormat.durationMillis(it)) },
     stringResource(R.string.statuses_saved).takeIf { item.saved },
+    stringResource(R.string.statuses_done).takeIf { item.done && !item.saved },
     stringResource(R.string.statuses_saving).takeIf { saving && !item.saved },
     stringResource(R.string.statuses_new).takeIf { item.isNew },
 ).joinToString(stringResource(R.string.separator))
@@ -722,7 +803,7 @@ private fun rememberSavedPop(saved: Boolean): Animatable<Float, AnimationVector1
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean, selected: Boolean, saving: Boolean,
+private fun StatusTile(item: StatusItem, media: StatusMedia, done: Boolean, selecting: Boolean, selected: Boolean, saving: Boolean,
                        onClick: () -> Unit, onLongClick: () -> Unit, onSave: () -> Unit) {
     val thumb = rememberCachedThumbnail(ThumbnailCache.key(item.uri, 320, item.sizeBytes, item.lastModifiedMillis)) { media.thumbnail(item, 320) }
     val duration = rememberDuration(item, media)
@@ -735,6 +816,9 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
     val scale by animateFloatAsState(if (selected) .92f else 1f,
         motionSpec(reduced, spring(dampingRatio = Spring.DampingRatioMediumBouncy * 1.4f, stiffness = Spring.StiffnessMedium)), label = "tile")
     val pop = rememberSavedPop(item.saved)
+    // Done (opened or saved): the picture fades back but stays tappable; the marks on it stay readable.
+    val dim by animateFloatAsState(if (done) DONE_DIM else 0f, motionSpec(reduced, tween(Motion.STATE, easing = Motion.EaseOut)), label = "done")
+    val veil = MaterialTheme.colorScheme.surface
     val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val saveLabel = stringResource(R.string.statuses_save)
     val canSave = !item.saved && !saving && !selecting
@@ -756,6 +840,7 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, selecting: Boolean,
                     if (item.isVideo) Icon(Icons.Default.PlayArrow, null) else Icon(painterResource(R.drawable.ic_image), null)
                 }
             }
+            if (dim > 0f) Box(Modifier.fillMaxSize().drawBehind { drawRect(veil, alpha = dim) })
             // Marks: new at top-start, the selection circle at top-end, duration at bottom-start.
             // The new dot: a dark ring keeps it visible on light and busy pictures alike.
             if (item.isNew && !selecting) Box(Modifier.align(Alignment.TopStart).padding(Space.s).size(14.dp).clip(CircleShape)
@@ -881,6 +966,8 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
         MediaViewer(pages, start, language, onClose = state::closePreview,
             onShare = { launch(ViewerIntents.share(it)) }, onOpenWith = { launch(ViewerIntents.openWith(it)) }) { page ->
             val item = items.firstOrNull { it.uri == page.uri } ?: return@MediaViewer
+            // Shown in the viewer: done from now on.
+            LaunchedEffect(item.uri) { state.markDone(item) }
             val saving = item.uri in state.pending
             // On a saved page: jump ahead to the next one still to save (wrapping), so a long run needs no hunting.
             val next = if (item.saved) nextUnsaved(items, item.uri, state.pending) else null

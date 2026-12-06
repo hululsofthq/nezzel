@@ -15,6 +15,9 @@ import dev.ahmed.savlino.statuses.StatusSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -62,11 +65,11 @@ sealed interface StatusEvent {
 
 /**
  * Screen state over a [StatusLibrary]. A null library (not wired yet) never loads and shows the explainer only.
- * Filter, account and hide-saved apply to what is shown; selection holds URIs and never reaches past what is shown.
+ * Filter, account, sort and hide-done apply to what is shown; selection holds URIs and never reaches past what is shown.
  * Confirmed copies run one at a time in [scope] and finish across tab switches and rotation.
  */
 class StatusesState(private val library: StatusLibrary?, private val scope: CoroutineScope, opened: StatusSource? = null,
-                    private val visits: StatusVisits? = null) {
+                    private val visits: StatusVisits? = null, private val factsReader: StatusFactsReader? = null) {
     /**
      * With [visits], new means newer than what an earlier visit showed of that account; the mark moves only when a
      * visit ends, so it holds for the whole visit and a killed process loses nothing. No earlier visit: nothing is
@@ -88,9 +91,22 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     var filter: StatusFilter get() = filterState
         set(value) { filterState = value; keepSelectionShown() }
     var account by mutableStateOf(opened); private set
-    private var hideSavedState by mutableStateOf(false)
-    var hideSaved: Boolean get() = hideSavedState
-        set(value) { hideSavedState = value; keepSelectionShown() }
+    private var videoFilterState by mutableStateOf(VideoFilter.ANY)
+    /** Under Videos: short, long or with sound. Tapping the chosen one again goes back to every video. */
+    var videoFilter: VideoFilter get() = videoFilterState
+        set(value) { videoFilterState = value; keepSelectionShown() }
+    var sort by mutableStateOf(StatusSort.NEWEST)
+    private var hideDoneState by mutableStateOf(false)
+    /** Hides what is done: opened in the viewer or saved. */
+    var hideDone: Boolean get() = hideDoneState
+        set(value) { hideDoneState = value; keepSelectionShown() }
+    /** Opened in the viewer since this state was made, before a reload carries the lasting mark. */
+    private var doneNow by mutableStateOf<Set<Uri>>(emptySet())
+    /** Length and sound of the videos read so far (absent: not read yet; null fields: unreadable). */
+    var facts by mutableStateOf<Map<Uri, VideoFacts>>(emptyMap()); private set
+    /** True while video files are still being read, so a length/sound view can say it isn't complete yet. */
+    var readingFacts by mutableStateOf(false); private set
+    private var factsJob: Job? = null
     var selection by mutableStateOf<Set<Uri>>(emptySet()); private set
     /** Select mode is visible on its own: it stays on with nothing selected, so Select all is one tap away. */
     var selecting by mutableStateOf(false); private set
@@ -141,14 +157,23 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     }
     /** Filters only when both kinds exist; otherwise every chip but All would be empty. */
     val showFilters by derivedStateOf { accountItems.let { items -> items.any { it.isVideo } && items.any { !it.isVideo } } }
-    val showHideSaved by derivedStateOf { accountItems.any { it.saved } }
+    /** Short / Long / With sound: under Videos, or straight away when there are only videos. */
+    val showVideoFilters by derivedStateOf {
+        accountItems.any { it.isVideo } && (if (showFilters) filter == StatusFilter.VIDEOS else accountItems.all { it.isVideo })
+    }
+    val showHideDone by derivedStateOf { accountItems.any { it.done } }
+    /** A view that needs lengths or sound while some videos are still being read. */
+    val checkingFacts get() = readingFacts && ((showVideoFilters && videoFilter != VideoFilter.ANY) || sort == StatusSort.LONGEST)
     val visible: List<StatusItem> by derivedStateOf {
         val filters = showFilters
-        val hide = hideSaved && showHideSaved
-        accountItems.filter { item ->
+        val hide = hideDone && showHideDone
+        // Facts are read only when a view needs them, so reading more of them never redoes the plain views.
+        val refine = videoFilter.takeIf { showVideoFilters } ?: VideoFilter.ANY
+        val known = if (refine != VideoFilter.ANY || sort == StatusSort.LONGEST) facts else emptyMap()
+        sortStatuses(accountItems.filter { item ->
             (!filters || when (filter) { StatusFilter.ALL -> true; StatusFilter.PHOTOS -> !item.isVideo; StatusFilter.VIDEOS -> item.isVideo }) &&
-                (!hide || !item.saved)
-        }
+                (!hide || !item.done) && refine.matches(item, known[item.uri])
+        }, sort) { known[it.uri] }
     }
     /** What the viewer swipes through, with live saved marks; statuses that expired drop out. */
     val previewItems: List<StatusItem> get() {
@@ -156,6 +181,12 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         return previewOrder.ifEmpty { visible.map { it.uri } }.mapNotNull { byUri[it]?.let(::marked) }
     }
     fun openPreview(item: StatusItem) { previewOrder = visible.map { it.uri }; preview = item }
+    /** The viewer showed [item]: it is done from now on (dimmed, and hidden by Hide done once the viewer closes). */
+    fun markDone(item: StatusItem) {
+        if (item.done || item.uri in doneNow) return
+        doneNow = doneNow + item.uri
+        library?.markDone(item)
+    }
     fun closePreview() { preview = null; previewOrder = emptyList() }
     /** What Select all picks and Save N copies: shown, not saved, not already on its way. */
     private val selectable by derivedStateOf { visible.filter { !it.saved && it.uri !in pending } }
@@ -172,7 +203,8 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             mark != null && (item.lastModifiedMillis ?: Long.MIN_VALUE) > mark
         }
         val isNew = new && !saved
-        return if (saved == item.saved && isNew == item.isNew) item else item.copy(saved = saved, isNew = isNew)
+        val done = item.done || saved || item.uri in doneNow
+        return if (saved == item.saved && isNew == item.isNew && done == item.done) item else item.copy(saved = saved, isNew = isNew, done = done)
     }
 
     private fun loadMarks() {
@@ -186,6 +218,46 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         val source = shownSource ?: return
         val newest = newestTime(ready?.items.orEmpty().filter { it.source == source }) ?: return
         if (newest > (shownNewest[source] ?: Long.MIN_VALUE)) shownNewest[source] = newest
+    }
+
+    /**
+     * Reads length and sound of the shown account's videos, two files at a time, newest first; what the cache already
+     * knows arrives at once. Stops when the visit ends; picks up where it left off on the next one.
+     */
+    private fun readFacts() {
+        val reader = factsReader ?: return
+        if (!active) return
+        val source = shownSource ?: return
+        val known = facts
+        val wanted = ready?.items.orEmpty().filter { it.isVideo && it.source == source && it.uri !in known }
+        if (wanted.isEmpty() || factsJob?.isActive == true) return
+        factsJob = scope.launch {
+            val cached = reader.cached(wanted)
+            if (cached.isNotEmpty()) facts = facts + cached
+            val todo = wanted.filter { it.uri !in cached }
+            if (todo.isEmpty()) { reader.flush(ready?.items.orEmpty()); return@launch }
+            readingFacts = true
+            // Published a few at a time: a grid sorted by length reorders in steps, not on every file.
+            val batch = HashMap<Uri, VideoFacts>()
+            try {
+                val queue = Channel<StatusItem>(Channel.UNLIMITED)
+                todo.forEach { queue.trySend(it) }
+                queue.close()
+                coroutineScope {
+                    repeat(FACT_READERS) { launch {
+                        for (item in queue) {
+                            val read = try { reader.read(item) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+                            batch[item.uri] = read ?: VideoFacts(null, null)
+                            if (batch.size >= FACT_BATCH) { facts = facts + batch; batch.clear() }
+                        }
+                    } }
+                }
+            } finally {
+                if (batch.isNotEmpty()) facts = facts + batch
+                readingFacts = false
+                withContext(NonCancellable) { reader.flush(ready?.items.orEmpty()) }
+            }
+        }
     }
 
     private fun endVisit() {
@@ -254,6 +326,12 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
                 }
             }
             preview = preview?.let { shown -> items.firstOrNull { it.uri == shown.uri } }
+            if (loaded is StatusAccess.Ready) {
+                val live = items.mapTo(HashSet()) { it.uri }
+                if (facts.keys.any { it !in live }) facts = facts.filterKeys { it in live }
+                doneNow = doneNow.filterTo(HashSet()) { it in live }
+            }
+            readFacts()
             recordSeen()
             countReady()
         }
@@ -274,7 +352,8 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             loadMarks()
             recordSeen()
             countReady()
-        } else { endVisit(); exitSelect() }
+            readFacts()
+        } else { endVisit(); exitSelect(); factsJob?.cancel(); factsJob = null }
     }
 
     /** Once per visit, when the tab shows at least one status that isn't saved. */
@@ -299,7 +378,11 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     fun open(source: StatusSource) {
         account = source
         filterState = StatusFilter.ALL
+        videoFilterState = VideoFilter.ANY
         recordSeen()
+        // Another account's videos: the reader moves over to them.
+        factsJob?.cancel(); factsJob = null
+        readFacts()
     }
     /** Back from one account to the cards; a selection never crosses accounts. */
     fun closeAccount() {
@@ -396,3 +479,6 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
 
 /** A quick return to the tab within this window shows the last scan instead of rescanning. */
 private const val STALE_MS = 60_000L
+/** Video files opened at once while reading length and sound. */
+private const val FACT_READERS = 2
+private const val FACT_BATCH = 8

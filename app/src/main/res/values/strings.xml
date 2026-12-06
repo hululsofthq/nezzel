@@ -474,7 +474,14 @@
     <string name="statuses_filter_all">All</string>
     <string name="statuses_filter_photos">Photos</string>
     <string name="statuses_filter_videos">Videos</string>
-    <string name="statuses_hide_saved">Hide saved</string>
+    <string name="statuses_hide_done">Hide done</string>
+    <string name="statuses_done">Done</string>
+    <string name="statuses_filter_short">Under %1$s s</string>
+    <string name="statuses_filter_long">%1$s s or longer</string>
+    <string name="statuses_filter_sound">With sound</string>
+    <string name="statuses_checking_videos">Checking videos…</string>
+    <string name="statuses_sort_accessibility">Sort statuses: %1$s</string>
+    <string name="statuses_sort_longest">Longest</string>
     <string name="statuses_new">New</string>
     <string name="statuses_account_n">Account %1$s</string>
     <string name="statuses_open">Open</string>

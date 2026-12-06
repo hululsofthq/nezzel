@@ -28,15 +28,16 @@ val LocalStatusMedia = staticCompositionLocalOf<StatusMedia?> { null }
 class SystemStatusMedia(context: Context) : StatusMedia {
     private val context = context.applicationContext
     private val thumbs = ThumbnailCache.shared(this.context)
-    private val durations = LruCache<Uri, Long>(256)
+    private val durations = LruCache<Uri, Long>(2000)
 
     // Cancellable: a status scrolled away cancels its provider call, so it never holds a decode slot.
     override suspend fun thumbnail(item: StatusItem, size: Int): Bitmap? = thumbs.getOrLoad(ThumbnailCache.key(item.uri, size, item.sizeBytes, item.lastModifiedMillis)) {
-        decodeMediaThumbnail(context, item.uri, if (item.isVideo) ThumbnailKind.VIDEO else ThumbnailKind.IMAGE, size, size)
+        decodeMediaThumbnail(context, item.uri, if (item.isVideo) ThumbnailKind.VIDEO else ThumbnailKind.IMAGE, size, size,
+            cover = true, onDuration = { durations.put(item.uri, it) })
     }
 
     override suspend fun durationMillis(item: StatusItem): Long? = if (!item.isVideo) null else durations.get(item.uri)
-        ?: withContext(Dispatchers.IO) { loadMediaDuration(context, item.uri) }?.also { durations.put(item.uri, it) }
+        ?: thumbs.limited { durations.get(item.uri) ?: withContext(Dispatchers.IO) { loadMediaDuration(context, item.uri) }?.also { durations.put(item.uri, it) } }
 
     override suspend fun appIcon(packageName: String): Bitmap? = withContext(Dispatchers.IO) {
         try { context.packageManager.getApplicationIcon(packageName).toBitmap(96, 96) } catch (_: Exception) { null }

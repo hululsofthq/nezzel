@@ -49,7 +49,7 @@ class StatusesStateTest {
         state.filter = StatusFilter.PHOTOS
         assertTrue(state.visible.none { it.isVideo })
         state.filter = StatusFilter.ALL
-        state.hideSaved = true
+        state.hideDone = true
         assertEquals(6, state.visible.size)
         assertEquals(3, state.newCount)
     }
@@ -346,11 +346,11 @@ class StatusesStateTest {
 
     @Test fun aRestoredHostReopensTheAccountFilterAndHideSaved() = runTest {
         val handle = androidx.lifecycle.SavedStateHandle(mapOf("statuses" to androidx.core.os.bundleOf(
-            "account" to "2/${SECOND.packageName}", "filter" to "VIDEOS", "hideSaved" to true)))
+            "account" to "2/${SECOND.packageName}", "filter" to "VIDEOS", "hideDone" to true)))
         val state = StatusesHost(handle).state(null)
         assertEquals(SECOND, state.account)
         assertEquals(StatusFilter.VIDEOS, state.filter)
-        assertTrue(state.hideSaved)
+        assertTrue(state.hideDone)
     }
 
     @Test fun partialBatchSaysStorageIsFull() = runTest {
@@ -549,5 +549,103 @@ class StatusesStateTest {
         state.filter = StatusFilter.PHOTOS
         state.toggleSection(section)
         assertTrue("never reaches past what is shown", state.selection.all { uri -> state.visible.any { it.uri == uri } })
+    }
+
+    private val videos = listOf(1, 2, 3, 4, 5, 6).map { item(it, true) } + item(7, false)
+
+    @Test fun lengthAndSoundFiltersShowOnlyWhatIsKnown() {
+        val video = item(1, true)
+        val photo = item(2, false)
+        val cases = listOf(
+            Triple(VideoFilter.SHORT, VideoFacts(29_999, false), true), Triple(VideoFilter.SHORT, VideoFacts(30_000, true), false),
+            Triple(VideoFilter.LONG, VideoFacts(30_000, false), true), Triple(VideoFilter.LONG, VideoFacts(29_999, true), false),
+            Triple(VideoFilter.SOUND, VideoFacts(5_000, true), true), Triple(VideoFilter.SOUND, VideoFacts(5_000, false), false),
+            Triple(VideoFilter.SHORT, VideoFacts(null, true), false), Triple(VideoFilter.SOUND, VideoFacts(5_000, null), false),
+            Triple(VideoFilter.LONG, null, false), Triple(VideoFilter.ANY, null, true))
+        for ((filter, facts, shown) in cases) assertEquals("$filter $facts", shown, filter.matches(video, facts))
+        assertFalse("a photo is never a short video", VideoFilter.SHORT.matches(photo, VideoFacts(1_000, true)))
+    }
+
+    @Test fun longestAndBiggestPutUnknownLastAndKeepNewestFirstOnTies() {
+        val a = item(1, true); val b = item(2, true); val c = item(3, true); val photo = item(4, false); val d = item(5, true)
+        val facts = mapOf(a.uri to VideoFacts(10_000, true), b.uri to VideoFacts(40_000, true), c.uri to VideoFacts(10_000, false),
+            d.uri to VideoFacts(null, null))
+        assertEquals(listOf(b, a, c, photo, d), sortStatuses(listOf(a, b, c, photo, d), StatusSort.LONGEST) { facts[it.uri] })
+        val small = item(6, false).copy(sizeBytes = 10); val same = item(7, false).copy(sizeBytes = 10)
+        val unknown = item(8, true).copy(sizeBytes = null); val big = item(9, true).copy(sizeBytes = 99_000_000)
+        assertEquals(listOf(big, small, same, unknown), sortStatuses(listOf(small, unknown, same, big), StatusSort.BIGGEST) { null })
+        assertEquals(listOf(small, unknown), sortStatuses(listOf(small, unknown), StatusSort.NEWEST) { null })
+    }
+
+    @Test fun factsAreReadTwoAtATimeForTheShownAccountAndCachedOnesSkipTheFile() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reader = FakeStatusFacts(cache = mapOf(1 to VideoFacts(5_000, true)), unknown = setOf(6), gate = { gate.await() })
+        val state = StatusesState(FakeStatusLibrary(ready(videos)), this, factsReader = reader)
+        state.setActive(true)
+        state.refresh(); advanceUntilIdle()
+        assertEquals(2, reader.mostAtOnce)
+        assertEquals(setOf(videos[0].uri), state.facts.keys)
+        state.filter = StatusFilter.VIDEOS
+        state.videoFilter = VideoFilter.LONG
+        assertTrue("a length view says it is still checking", state.checkingFacts)
+        assertTrue(state.visible.isEmpty())
+        gate.complete(Unit); advanceUntilIdle()
+        assertFalse(state.checkingFacts)
+        assertEquals("the cached one is never opened", listOf(2, 3, 4, 5, 6), reader.reads.sorted())
+        assertEquals("unreadable stays out of a length view", listOf(2, 4), state.visible.map { it.uri.lastPathSegment!!.substringAfterLast('-').toInt() })
+        state.videoFilter = VideoFilter.SHORT
+        assertEquals(listOf(1, 3, 5), state.visible.map { it.uri.lastPathSegment!!.substringAfterLast('-').toInt() })
+        state.videoFilter = VideoFilter.SOUND
+        assertEquals(listOf(1, 2, 4, 5), state.visible.map { it.uri.lastPathSegment!!.substringAfterLast('-').toInt() })
+        state.filter = StatusFilter.ALL
+        assertEquals("refinements live under Videos only", 7, state.visible.size)
+        assertEquals(1, reader.flushes)
+        state.refresh(); advanceUntilIdle()
+        assertEquals("nothing is read twice", 5, reader.reads.size)
+    }
+
+    @Test fun aHiddenTabReadsNoFiles() = runTest {
+        val reader = FakeStatusFacts()
+        val state = StatusesState(FakeStatusLibrary(ready(videos)), this, factsReader = reader)
+        state.refresh(); advanceUntilIdle()
+        assertTrue(reader.reads.isEmpty())
+    }
+
+    @Test fun longestSortsTheShownStatusesAndSelectAllStillCoversThem() = runTest {
+        val state = StatusesState(FakeStatusLibrary(ready(videos)), this, factsReader = FakeStatusFacts())
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        state.sort = StatusSort.LONGEST
+        assertEquals(listOf(6, 4, 2, 5, 3, 1, 7), state.visible.map { it.uri.lastPathSegment!!.substringAfterLast('-').toInt() })
+        state.sort = StatusSort.BIGGEST
+        assertEquals(7, state.visible.first().uri.lastPathSegment!!.substringAfterLast('-').toInt())
+        state.selectAll()
+        assertEquals(7, state.selection.size)
+    }
+
+    @Test fun openedAndSavedStatusesAreDoneAndHideDoneHidesBoth() = runTest {
+        val library = object : dev.ahmed.savlino.statuses.StatusLibrary by FakeStatusLibrary(ready()) {
+            val done = mutableListOf<StatusItem>()
+            override fun markDone(item: StatusItem) { done += item }
+        }
+        val state = StatusesState(library, this)
+        state.refresh(); advanceUntilIdle()
+        assertEquals("saved counts as done", 3, state.visible.count { it.done })
+        assertTrue(state.showHideDone)
+        val opened = state.visible.first { !it.saved }
+        state.markDone(opened)
+        state.markDone(opened)
+        assertEquals("marked once", listOf(opened), library.done)
+        assertTrue(state.visible.first { it.uri == opened.uri }.done)
+        state.hideDone = true
+        assertEquals(5, state.visible.size)
+        assertTrue(state.visible.none { it.done })
+    }
+
+    @Test fun aRestoredHostKeepsTheVideoFilterAndSort() = runTest {
+        val handle = androidx.lifecycle.SavedStateHandle(mapOf("statuses" to androidx.core.os.bundleOf(
+            "videoFilter" to "SOUND", "sort" to "LONGEST")))
+        val state = StatusesHost(handle).state(null)
+        assertEquals(VideoFilter.SOUND, state.videoFilter)
+        assertEquals(StatusSort.LONGEST, state.sort)
     }
 }

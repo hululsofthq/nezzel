@@ -527,7 +527,14 @@
     <string name="statuses_filter_all">الكل</string>
     <string name="statuses_filter_photos">الصور</string>
     <string name="statuses_filter_videos">الفيديوهات</string>
-    <string name="statuses_hide_saved">إخفاء المحفوظة</string>
+    <string name="statuses_hide_done">إخفاء ما انتهيت منه</string>
+    <string name="statuses_done">انتهيت منها</string>
+    <string name="statuses_filter_short">أقل من %1$s ثانية</string>
+    <string name="statuses_filter_long">%1$s ثانية فأكثر</string>
+    <string name="statuses_filter_sound">بصوت</string>
+    <string name="statuses_checking_videos">جارٍ فحص الفيديوهات…</string>
+    <string name="statuses_sort_accessibility">ترتيب الحالات: %1$s</string>
+    <string name="statuses_sort_longest">الأطول</string>
     <string name="statuses_new">جديدة</string>
     <string name="statuses_account_n">الحساب %1$s</string>
     <string name="statuses_open">فتح</string>
