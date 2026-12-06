@@ -21,7 +21,8 @@ internal interface BatchJobActions {
 
 /** Sequential inspection, durable identity, bounded lookahead. No transfer slot or publication logic lives here. */
 class BatchFeeder internal constructor(private val batches: BatchStore, private val engine: EngineAdapter,
-    private val actions: BatchJobActions, private val limit: StateFlow<Int>, private val thermal: StateFlow<Int>) {
+    private val actions: BatchJobActions, private val limit: StateFlow<Int>, private val thermal: StateFlow<Int>,
+    private val adultSites: () -> AdultSites = { AdultSites.None }, private val usage: dev.ahmed.savlino.usage.UsageEvents = dev.ahmed.savlino.usage.UsageEvents.None) {
     private val jobs get() = batches.jobs
     private val gate = Mutex()
     private val tickGate = Mutex()
@@ -88,6 +89,11 @@ class BatchFeeder internal constructor(private val batches: BatchStore, private 
                     batches.finish(item, BatchItemState.SKIPPED, DownloadError.InvalidInput)
                     continue
                 }
+                // An adult site is skipped before any network, calmly (not an error); its count and site still go to usage.
+                if (adultSites().blocks(runCatching { java.net.URI(link.rawUrl).host }.getOrNull())) {
+                    skipAdult(item, link)
+                    continue
+                }
                 val source = LinkRevision(link, 0)
                 // A control can persist while the source is being read, before resolution starts.
                 if (batches.get(batch.id)?.state != BatchState.ACTIVE) break
@@ -127,6 +133,11 @@ class BatchFeeder internal constructor(private val batches: BatchStore, private 
                 // Expiry or a control may have rewritten this row while it was inspected: never enqueue for a stale row.
                 val current = batches.items(batch.id).firstOrNull { it.position == item.position }
                 if (current?.state != BatchItemState.WAITING || current.jobId != item.jobId) continue
+                if (result is InspectResult.Success && AdultSites.blockedByAge(result.inspection.extractorKey, result.inspection.ageLimit)) {
+                    skipAdult(item, link)
+                    applyControls()
+                    continue
+                }
                 when (result) {
                     // A link batch says why a photo post is skipped: photos are saved from the single-link sheet only.
                     is InspectResult.Failure -> if (result.error == DownloadError.NoVideo && BatchStore.isLinkItem(item.itemId))
@@ -164,6 +175,12 @@ class BatchFeeder internal constructor(private val batches: BatchStore, private 
             if (batches.get(batch.id)?.state == BatchState.ACTIVE) batches.finishIfIdle(batch.id)
         }
     } }
+
+    private suspend fun skipAdult(item: BatchItemRecord, link: ValidatedLink) {
+        usage.count(dev.ahmed.savlino.usage.UsageKeys.BLOCKED_ADULT)
+        usage.site(link.rawUrl)
+        batches.finish(item, BatchItemState.SKIPPED, DownloadError.AdultBlocked)
+    }
 
     private fun batchable(link: ValidatedLink) = link.host != Host.YOUTUBE ||
         YouTubeLinkKind.classify(link) in setOf(YouTubeLinkKind.Video, YouTubeLinkKind.VideoInList, YouTubeLinkKind.Playlist, YouTubeLinkKind.Mix)

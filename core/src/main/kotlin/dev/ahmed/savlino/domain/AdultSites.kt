@@ -7,7 +7,7 @@ package dev.ahmed.savlino.domain
  */
 class AdultSites(private val domains: Set<String>) {
     fun blocks(host: String?): Boolean {
-        val clean = host?.trim()?.trimEnd('.')?.lowercase()?.removePrefix("www.").orEmpty()
+        val clean = host?.trim()?.trimEnd('.')?.lowercase(java.util.Locale.ROOT)?.removePrefix("www.").orEmpty()
         if (clean.isEmpty() || NUMERIC.matches(clean) || '.' !in clean) return false
         var candidate = clean
         while (candidate.count { it == '.' } >= 1) {
@@ -18,15 +18,12 @@ class AdultSites(private val domains: Set<String>) {
     }
 
     companion object {
-        /** Extractors of the platforms Nezzel knows: they age-gate non-adult videos too (YouTube), so their 18+ flag never blocks. */
-        private val KNOWN = listOf("youtube", "facebook", "instagram", "tiktok", "twitter", "reddit", "vimeo", "dailymotion",
-            "threads", "linkedin", "pinterest", "bluesky", "bsky", "twitch", "soundcloud", "spotify", "telegram")
-
-        /** yt-dlp marked the video 18+ on a site that is not a known platform (Generic or any other extractor). Missing data is never a block. */
-        fun blockedByAge(extractorKey: String?, ageLimit: Int?): Boolean {
-            val key = extractorKey?.trim()?.lowercase().orEmpty()
-            return key.isNotEmpty() && (ageLimit ?: 0) >= 18 && KNOWN.none { key.startsWith(it) }
-        }
+        /**
+         * yt-dlp's Generic extractor sets age_limit 18 from the page's RTA adult label: a real adult signal. Dedicated extractors
+         * (YouTube, Bilibili, Niconico, Crunchyroll...) also flag mature non-adult content, so their flag never blocks.
+         */
+        fun blockedByAge(extractorKey: String?, ageLimit: Int?): Boolean =
+            extractorKey?.trim()?.lowercase(java.util.Locale.ROOT) == "generic" && (ageLimit ?: 0) >= 18
 
         /** IPv4 (or a numeric last label): an address, never a site name. IPv6 hosts carry ':' and match nothing. */
         private val NUMERIC = Regex(".*\\.[0-9]+$")

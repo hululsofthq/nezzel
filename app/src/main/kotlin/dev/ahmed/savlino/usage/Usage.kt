@@ -41,6 +41,8 @@ class Usage(
     /** The pending sanitized crash text, its delete, and the engine version a crash report names. */
     private val crash: Crashes,
     private val now: () -> Long = System::currentTimeMillis,
+    /** Called when a tapped report could not be sent: schedule a send that needs no other switch. */
+    private val onConsentedQueued: () -> Unit = {},
 ) : UsageEvents {
     interface Crashes {
         fun pending(): String?
@@ -103,6 +105,7 @@ class Usage(
             val kept = consented().filter { now() - it.first in 0..MAX_AGE_MS } + (now() to json)
             prefs.edit().putString(CONSENTED, JSONArray(kept.takeLast(MAX_CONSENTED).map { JSONObject().put("at", it.first).put("json", it.second) }).toString()).commit()
         }
+        onConsentedQueued()
     }
 
     private fun consented(): List<Pair<Long, String>> = try {
@@ -110,14 +113,22 @@ class Usage(
         (0 until array.length()).map { array.getJSONObject(it).let { o -> o.getLong("at") to o.getString("json") } }
     } catch (_: org.json.JSONException) { emptyList() }
 
-    /** Sends tapped reports first; the first failed POST keeps the rest. Counts nothing against the daily cap. */
-    private suspend fun sendConsented(): Boolean {
+    fun hasConsented(): Boolean = synchronized(lock) { consented().isNotEmpty() }
+
+    /** Only the tapped reports (the one-shot job used while every other switch is off). */
+    suspend fun sendConsentedOnly() { sends.withLock { sendConsented(0) } }
+
+    /** Sends tapped reports first; the first failed POST keeps the rest. Not the daily failure slots, but each POST counts toward [MAX_POSTS]. */
+    private suspend fun sendConsented(already: Int): Pair<Int, Boolean> {
+        var posts = already
         for ((at, json) in synchronized(lock) { consented() }) {
             if (now() - at !in 0..MAX_AGE_MS) { dropConsented(at, json); continue }
-            if (!post(InboxClient.REPORT, json)) return false
+            if (posts >= MAX_POSTS) return posts to true
+            posts++
+            if (!post(InboxClient.REPORT, json)) return posts to false
             dropConsented(at, json)
         }
-        return true
+        return posts to true
     }
 
     private fun dropConsented(at: Long, json: String) {
@@ -154,7 +165,7 @@ class Usage(
      * keeps the rest; at most [MAX_POSTS] requests, under the inbox's per-minute limit.
      */
     suspend fun sendDaily() = sends.withLock {
-        if (!enabled()) { clear(); sendConsented(); return@withLock }
+        if (!enabled()) { clear(); sendConsented(0); return@withLock }
         val started = synchronized(lock) { expire(); generation }
         var posts = 0
         // Update work may run more often than daily. Persist the successful UTC day across process restarts.
@@ -173,7 +184,7 @@ class Usage(
                 edit.putLong(SINCE, now()).putLong(USAGE_DAY, now() / DAY_MS).commit()
             }
         }
-        if (!sendConsented()) return@withLock
+        sendConsented(posts).let { posts = it.first; if (!it.second) return@withLock }
         crash.pending()?.let { text ->
             val report = Report.crash(text, appVersion, crash.engineVersion(), sdk)
             if (!on(started)) return@withLock
