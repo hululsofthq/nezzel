@@ -1,0 +1,3 @@
+# Adult domains missing from the upstream lists, one per line (registrable domain).
+xnxxvideos.me
+fansly.com

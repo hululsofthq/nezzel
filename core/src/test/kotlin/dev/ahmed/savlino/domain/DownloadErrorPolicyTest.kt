@@ -32,7 +32,7 @@ class DownloadErrorPolicyTest {
         NoVideo to p(TRANSFER), Unavailable to p(TRANSFER), NotAPost to p(TRANSFER), SourceRefused to p(TRANSFER),
         StoppedByBattery to p(TRANSFER, retry = true, keep = true, stops = true),
         ForegroundDenied to p(TRANSFER, retry = true, keep = true),
-        PhotoPost to p(TRANSFER),
+        PhotoPost to p(TRANSFER), AdultBlocked to p(TRANSFER),
     )
 
     @Test fun everyErrorHasItsPolicy() {

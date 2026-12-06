@@ -147,6 +147,8 @@ class LinkViewModel(
     private val usage: UsageEvents = UsageEvents.None,
     private val previews: LinkPreviews? = null,
     private val readSpotify: suspend (String) -> SpotifyMetadata? = { null },
+    /** The built-in adult-site list (loaded once per process); checked before any network. */
+    private val adultSites: () -> AdultSites = { AdultSites.None },
 ) : ViewModel() {
     private val confirmedDownloadChannel = Channel<Unit>(Channel.CONFLATED)
     /** Explicit confirmations only; the visible Activity owns the once-per-install battery request. */
@@ -767,6 +769,7 @@ class LinkViewModel(
         val source = currentSource()
         invalid = source == null; saved["invalid"] = invalid
         if (source == null) return
+        if (blockAdult(source.link)) return
         if (SpotifyLink.owns(source.link.rawUrl)) {
             startSpotify(source, source)
             return
@@ -831,7 +834,17 @@ class LinkViewModel(
         }
     }
     /** [input] is what gets read; [origin] is the intake link every staleness check binds to. */
+    /** An adult site never reaches the engine or a reader: the reminder sheet, one count and its site (owner 2026-12-06). */
+    private fun blockAdult(link: ValidatedLink): Boolean {
+        if (!adultSites().blocks(runCatching { URI(link.rawUrl).host }.getOrNull())) return false
+        usage.count(UsageKeys.BLOCKED_ADULT)
+        usage.site(link.rawUrl)
+        optionsState = OptionsState.Error(DownloadError.AdultBlocked)
+        return true
+    }
     private fun route(input: LinkRevision, origin: LinkRevision) {
+        // A short link's destination is checked again before its own route reads anything.
+        if (blockAdult(input.link)) return
         if (SpotifyLink.owns(input.link.rawUrl)) {
             startSpotify(input, origin)
             return

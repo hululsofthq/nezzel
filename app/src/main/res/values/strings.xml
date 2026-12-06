@@ -83,6 +83,8 @@
     <string name="not_a_post_body">This link opens the site’s home page — the post may have been removed, so copy its link again</string>
     <string name="private_title">Sign-in needed</string>
     <string name="private_body">This content needs sign-in — Nezzel only saves public posts</string>
+    <string name="adult_blocked_title">This site isn’t allowed in Nezzel</string>
+    <string name="adult_blocked_body">Nezzel doesn’t support adult content. Ask God for forgiveness and stay away from it.</string>
     <string name="source_refused_title">The site refused access</string>
     <string name="source_refused_body">The site blocked this connection. Try again later, or switch between Wi-Fi and mobile data</string>
     <string name="protected_title">This video is protected</string>

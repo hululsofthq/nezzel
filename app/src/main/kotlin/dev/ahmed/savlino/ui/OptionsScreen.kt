@@ -458,6 +458,7 @@ private fun InspectionError(error: DownloadError, host: String?, onRetry: () -> 
         DownloadError.EngineUnavailable -> R.string.unavailable_title to R.string.unavailable_body
         DownloadError.Unsupported -> R.string.unsupported_title to R.string.unsupported_body
         DownloadError.LoginRequired -> R.string.private_title to R.string.private_body
+        DownloadError.AdultBlocked -> R.string.adult_blocked_title to R.string.adult_blocked_body
         DownloadError.SourceRefused -> R.string.source_refused_title to R.string.source_refused_body
         DownloadError.DrmProtected -> R.string.protected_title to R.string.protected_body
         DownloadError.NoFormats -> R.string.no_formats_title to R.string.no_formats_body

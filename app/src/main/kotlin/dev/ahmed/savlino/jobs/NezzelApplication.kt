@@ -55,6 +55,11 @@ open class NezzelApplication : Application(), Configuration.Provider {
     val widgets by lazy { dev.ahmed.savlino.shortcuts.WidgetUpdater(this, downloads.progress, playlistBatches, artwork = { downloads.artwork.load(it) }) }
     /** One-shot image Save: no journal or worker; leftovers of a killed Save are swept at start. */
     open val media by lazy { dev.ahmed.savlino.media.MediaServices(this, { downloads.engine }, scope, usage) }
+    /** Built-in adult-site list (assets/adult, scripts/update-adult-domains.sh): read once, on first use. */
+    val adultSites: dev.ahmed.savlino.domain.AdultSites by lazy {
+        runCatching { assets.open("adult/domains.txt").bufferedReader().useLines { dev.ahmed.savlino.domain.AdultSites.parse(it) } }
+            .getOrDefault(dev.ahmed.savlino.domain.AdultSites.None)
+    }
     /** What the link screens use from [media]; tests swap in fakes here. */
     internal open val imageInspect: dev.ahmed.savlino.media.ImageInspect get() = media.inspect
     internal open val imageSaver: dev.ahmed.savlino.media.ImageSaver get() = media.saver
@@ -70,6 +75,7 @@ open class NezzelApplication : Application(), Configuration.Provider {
         super.onCreate()
         registerActivityLifecycleCallbacks(visibility)
         scope.launch { tips.schedule() }
+        scope.launch { adultSites } // Off the main thread, so the first link's check does not read the list.
         // Before anything writes settings: the first start of an install decides the old-downloads offer.
         dev.ahmed.savlino.storage.OldDownloads.markFirstStart(this)
         // The heat guard is optional: a missing thermal service ("Listener failed to set") must not stop startup.

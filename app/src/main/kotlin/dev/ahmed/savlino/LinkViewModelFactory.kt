@@ -28,6 +28,7 @@ internal fun linkViewModel(activity: ComponentActivity, preferences: AppPreferen
                 resolveShortLink = media::resolveShortLink,
                 readSpotify = media::readSpotify,
                 usage = application.usage,
+                adultSites = application::adultSites,
                 previews = dev.ahmed.savlino.preview.LinkPreviews(cache = {
                     dev.ahmed.savlino.preview.PreviewCache.shared(application)
                 })) as T

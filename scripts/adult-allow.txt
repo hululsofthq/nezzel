@@ -1,0 +1,7 @@
+# General-purpose roots omitted from the adult-domain list. Exact matches only.
+b-cdn.net
+fc2.com
+yandex.by
+4chan.org
+2chan.net
+pixiv.me

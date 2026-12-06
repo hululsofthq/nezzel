@@ -96,11 +96,14 @@ object UsageKeys {
         addAll(listOf("ar", "en", "fr").map { "lang.$it" })
         addAll(listOf("day0", "d1-7", "d8-30", "d31up").map { "age.$it" })
         addAll(listOf("ok", "failed").map { "engine.update.$it" })
+        add(BLOCKED_ADULT)
         addAll(listOf("d0-7", "d8-30", "d31up", "bundled").map { "engine.fresh.$it" })
         addAll(listOf("compact", "medium", "expanded").map { "screen.$it" })
     }
 
     const val SITE = "site:"
+    /** A link refused as an adult site (its site is counted too, owner 2026-12-06). */
+    const val BLOCKED_ADULT = "blocked.adult"
     /** Time until options per site: `opt:<bucket>:<registrable name>`. */
     const val OPTIONS_SITE = "opt:"
     const val SDK = "sdk:"
