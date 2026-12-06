@@ -45,8 +45,8 @@ internal open class UpdateHttp(private val version: String, private val calls: C
                 call.cancel(); response.close()
                 url = next?.takeIf { hop < 5 } ?: throw IOException()
             } else {
-                // The site only counts versions and redirects: a body from it is never the manifest.
-                if (response.request.url.host == Release.SITE || (response.code != 200 &&!(offset > 0 && response.code == 206)) || response.header("Content-Encoding")?.let { it != "identity" } == true) {
+                // The site's version path only counts and redirects: a body from it is never the manifest. Only its APK path serves a body.
+                if (response.request.url.host == Release.SITE && (json || url != Release.SITE_APK) || (response.code != 200 &&!(offset > 0 && response.code == 206)) || response.header("Content-Encoding")?.let { it != "identity" } == true) {
                     call.cancel(); response.close(); throw IOException()
                 }
                 return response
@@ -77,9 +77,35 @@ internal open class UpdateHttp(private val version: String, private val calls: C
         read(response, cap.toLong()) { bytes, count -> out.write(bytes, 0, count) }
         out.toByteArray()
     }
+    /**
+     * A fresh download tries our site first, into its own file that replaces [file] only once its name and sha256 match the
+     * release; then the GitHub asset once. A partial [file] resumes on GitHub only, so site bytes never mix with it.
+     * The caller still verifies digest and signers whatever the source.
+     */
     open suspend fun download(release: Release, file: File, progress: (Long) -> Unit) {
+        if (file.length() !in 1 until release.size) {
+            val site = File(file.path + ".site")
+            try {
+                site.delete()
+                fetch(Release.SITE_APK, release, site, progress)
+                if (sha256(site).equals(release.digest, ignoreCase = true) && (!file.exists() || file.delete()) && site.renameTo(file)) return
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: IOException) { if (noSpace(failure)) throw failure }
+            finally { site.delete() }
+            currentCoroutineContext().ensureActive()
+        }
+        fetch(release.url, release, file, progress)
+    }
+    private fun noSpace(failure: Throwable) = generateSequence(failure) { it.cause }.take(10).any {
+        it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC || it.message?.contains("ENOSPC") == true
+    }
+    internal suspend fun fetch(url: String, release: Release, file: File, progress: (Long) -> Unit) {
         val offset = file.length().takeIf { it in 1 until release.size } ?: 0L
-        response(release.url, false, offset = offset).use { response ->
+        response(url, false, offset = offset).use { response ->
+            // The site serves whatever release is newest: a different file name means a different APK, so nothing is written.
+            if (url == Release.SITE_APK && response.header("Content-Disposition") != "attachment; filename=\"${release.name}\"") {
+                active?.cancel(); throw IOException()
+            }
             val append = response.code == 206
             if (append) {
                 val range = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(response.header("Content-Range").orEmpty())
@@ -98,6 +124,11 @@ internal open class UpdateHttp(private val version: String, private val calls: C
                 out.fd.sync()
             }
         }
+    }
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input -> val buffer = ByteArray(65536); while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) } }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     private suspend fun read(response: Response, limit: Long, consume: (ByteArray, Int) -> Unit) {

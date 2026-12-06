@@ -26,11 +26,11 @@ class UpdateHttpTest {
             val progress = mutableListOf<Long>()
             UpdateHttp("test", client).use { http ->
                 if (expected == null) {
-                    try { http.download(release, file) { progress += it }; fail("Invalid response accepted") }
+                    try { http.fetch(release.url, release, file) { progress += it }; fail("Invalid response accepted") }
                     catch (_: IOException) {}
                     assertEquals(seed, file.readText())
                 } else {
-                    http.download(release, file) { progress += it }
+                    http.fetch(release.url, release, file) { progress += it }
                     assertEquals(expected, file.readText())
                     assertEquals(6L, progress.last())
                 }
@@ -58,7 +58,7 @@ class UpdateHttpTest {
         }.build()
         try {
             file.writeText("abc")
-            UpdateHttp("test", client).use { it.download(release, file) {} }
+            UpdateHttp("test", client).use { it.fetch(release.url, release, file) {} }
             assertEquals("abcdef", file.readText())
             assertEquals(listOf("bytes=3-", "bytes=3-"), requests.map { it.header("Range") })
         } finally { file.delete(); client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
@@ -77,7 +77,7 @@ class UpdateHttpTest {
             try {
                 file.writeText("abc")
                 UpdateHttp("test", client).use { http ->
-                    try { http.download(release, file) {}; fail("Invalid streamed length accepted") }
+                    try { http.fetch(release.url, release, file) {}; fail("Invalid streamed length accepted") }
                     catch (_: IOException) {}
                 }
                 assertTrue(file.length() <= 6)
@@ -85,6 +85,39 @@ class UpdateHttpTest {
             } finally { file.delete(); client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
         }
     }
+    private val digest = java.security.MessageDigest.getInstance("SHA-256").digest("abcdef".toByteArray())
+        .joinToString("") { "%02x".format(it.toInt() and 255) }
+    private val named = Release("0.4.5", 99999, "nezzel-0.4.5.apk", 6, "https://github.com/asset", digest, emptyList(), emptyList())
+    /** Site answers (code, Content-Disposition name or Location, body); GitHub answers 200 "abcdef". Returns (requests, file). */
+    private fun siteRoute(code: Int, header: String?, body: String, seed: String = "") = runBlocking {
+        val file = File.createTempFile("update", ".part")
+        val requests = mutableListOf<String>()
+        val client = OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
+            val url = chain.request().url.toString()
+            requests += url + (chain.request().header("Range")?.let { " $it" } ?: "")
+            val site = url == Release.SITE_APK
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (site) code else 200).message("test")
+                .apply { if (site && header != null) header(if (code == 302) "Location" else "Content-Disposition", header) }
+                .body((if (site) body else "abcdef").toResponseBody()).build()
+        }.build()
+        try {
+            file.writeText(seed)
+            UpdateHttp("test", client).use { it.download(named, file) {} }
+            assertFalse(File(file.path + ".site").exists())
+            requests to file.readText()
+        } finally { file.delete(); client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
+    }
+    private val disposition = "attachment; filename=\"nezzel-0.4.5.apk\""
+    private val fallback = listOf(Release.SITE_APK, "https://github.com/asset") to "abcdef"
+    @Test fun aFreshDownloadComesFromTheSiteWhenItServesTheSameFile() =
+        assertEquals(listOf(Release.SITE_APK) to "abcdef", siteRoute(200, disposition, "abcdef"))
+    @Test fun aDifferentFileNameFromTheSiteFallsBackToGitHub() =
+        assertEquals(fallback, siteRoute(200, "attachment; filename=\"nezzel-0.4.6.apk\"", "abcdef"))
+    @Test fun aWrongDigestFromTheSiteFallsBackToGitHubFromZero() = assertEquals(fallback, siteRoute(200, disposition, "zzzzzz"))
+    @Test fun aSiteErrorFallsBackToGitHub() = assertEquals(fallback, siteRoute(503, null, ""))
+    @Test fun aSiteRedirectIsNeverFollowed() = assertEquals(fallback, siteRoute(302, "https://release-assets.githubusercontent.com/a", ""))
+    @Test fun aPartialDownloadResumesOnGitHubOnlySoSiteBytesNeverMixWithIt() =
+        assertEquals(listOf("https://github.com/asset bytes=3-") to "abcdef", siteRoute(200, disposition, "abcdef", seed = "abc"))
     private fun manifestRoute(siteLocation: String?) = runBlocking {
         val requests = mutableListOf<String>()
         val client = OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
