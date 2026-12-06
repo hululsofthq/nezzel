@@ -73,7 +73,8 @@ sealed interface OptionsState {
         val preparing: Boolean = false, val earlyPreview: EarlyPreview? = null) : OptionsState
     /** [resolvedFrom]: the user's own link when [inspection] is of the Facebook post's `watch/?v=` link. */
     data class Ready(val inspection: Inspection, val resolvedFrom: LinkRevision? = null) : OptionsState
-    data class Error(val error: DownloadError) : OptionsState
+    /** [byAge]: an adult-site refusal that came from yt-dlp's 18+ flag, not the built-in list (picks the wrong-block report code). */
+    data class Error(val error: DownloadError, val byAge: Boolean = false) : OptionsState
     /**
      * Returned still images. [preview] and [previews] are app-owned copies; engine rasters are closed.
      * [directImage]: the link is the image itself (no post page), which picks the error copy.
@@ -837,10 +838,23 @@ class LinkViewModel(
     /** An adult site never reaches the engine or a reader: the reminder sheet, one count and its site (owner 2026-12-06). */
     private fun blockAdult(link: ValidatedLink): Boolean {
         if (!adultSites().blocks(runCatching { URI(link.rawUrl).host }.getOrNull())) return false
+        showAdultBlock(link, byAge = false)
+        return true
+    }
+    private fun showAdultBlock(link: ValidatedLink, byAge: Boolean) {
+        adultReported = false
         usage.count(UsageKeys.BLOCKED_ADULT)
         usage.site(link.rawUrl)
-        optionsState = OptionsState.Error(DownloadError.AdultBlocked)
-        return true
+        optionsState = OptionsState.Error(DownloadError.AdultBlocked, byAge)
+    }
+    /** One wrong-block report per sheet; the tap is the consent, so it is sent even while Help improve is off. */
+    var adultReported by mutableStateOf(false); private set
+    fun reportWrongAdult() {
+        val state = optionsState as? OptionsState.Error ?: return
+        if (state.error != DownloadError.AdultBlocked || adultReported) return
+        val link = currentSource()?.link?.rawUrl ?: return
+        adultReported = true
+        usage.consentedFailure(Report.OPTIONS, if (state.byAge) "AdultWrongYtdlp" else "AdultWrongList", link, engineVersion())
     }
     private fun route(input: LinkRevision, origin: LinkRevision) {
         // A short link's destination is checked again before its own route reads anything.
@@ -1220,6 +1234,8 @@ class LinkViewModel(
                 val returned = result.inspection
                 when {
                     !returned.source.matches(source) -> optionsState = OptionsState.Error(DownloadError.FormatExpired)
+                    // yt-dlp's 18+ flag counts only outside the known platforms; nothing is shown or saved (owner 2026-12-06).
+                    AdultSites.blockedByAge(returned.extractorKey, returned.ageLimit) -> showAdultBlock(source.link, byAge = true)
                     displayFormats(returned).isEmpty() -> optionsState = OptionsState.Error(DownloadError.NoFormats)
                     tikTokPhotos && images != null && isTikTokPhotoAudio(returned) ->
                         startImageInspection(images, source, MediaSourceRoute.TIKTOK, origin ?: source, returned)

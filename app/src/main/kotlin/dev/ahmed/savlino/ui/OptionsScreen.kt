@@ -136,7 +136,9 @@ internal fun OptionsSheetBody(links: LinkViewModel, language: String, onDismiss:
                 }
                 is OptionsState.Error -> {
                     InspectionError(state.error, host, links::checkLink, links::pasteAnother, onDismiss,
-                        if (!links.canUpdateAndRetry) null else {
+                        if (state.error == DownloadError.AdultBlocked) {
+                            { WrongBlockReport(links.adultReported, links::reportWrongAdult) }
+                        } else if (!links.canUpdateAndRetry) null else {
                             { TextButton(onClick = { links.updateEngineAndRetry() }, enabled = !links.engineUpdating,
                                 modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text(stringResource(if (links.engineUpdating) R.string.engine_updating else R.string.engine_update_retry))
@@ -476,6 +478,21 @@ private fun InspectionError(error: DownloadError, host: String?, onRetry: () -> 
     FailureContent(title, body, host, onRetry.takeIf { retry },
         onPasteAnother.takeIf { error != DownloadError.EngineUnavailable }, onDismiss, secondary,
         alert = error != DownloadError.AdultBlocked)
+}
+
+/** The quiet "Not an adult site?" report: one tap (the consent), then a thanks line in its place. */
+@Composable
+private fun WrongBlockReport(sent: Boolean, onReport: () -> Unit) {
+    if (sent) Text(stringResource(R.string.adult_report_thanks), Modifier.heightIn(min = 48.dp).wrapContentHeight(Alignment.CenterVertically)
+        .testTag("adult_report_thanks").semantics { liveRegion = LiveRegionMode.Polite },
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    else Column {
+        TextButton(onClick = onReport, modifier = Modifier.heightIn(min = 48.dp).testTag("adult_report")) {
+            Text(stringResource(R.string.adult_report_button))
+        }
+        Text(stringResource(R.string.adult_report_note), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 private val RETRYABLE_INSPECTION = setOf(DownloadError.EngineUnavailable, DownloadError.Offline, DownloadError.Network, DownloadError.FormatExpired,

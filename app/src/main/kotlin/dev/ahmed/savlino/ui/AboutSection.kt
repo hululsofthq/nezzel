@@ -76,6 +76,7 @@ internal object OpenSourceNotices {
         NoticeComponent("Material Symbols", "Apache License 2.0", "Apache-2.0", "https://github.com/google/material-design-icons",
             "licenses/material-symbols-APACHE-2.0.txt"),
         NoticeComponent("Noto Sans Arabic", "SIL Open Font License 1.1", "OFL-1.1", "https://github.com/notofonts/arabic", "licenses/noto-sans-arabic-OFL.txt"),
+        NoticeComponent("StevenBlack/hosts (adult-site list)", "MIT License", "MIT", "https://github.com/StevenBlack/hosts", "licenses/stevenblack-hosts-MIT.txt"),
     )
 }
 

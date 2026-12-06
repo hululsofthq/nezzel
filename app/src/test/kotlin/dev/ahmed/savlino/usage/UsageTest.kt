@@ -155,6 +155,25 @@ class UsageTest {
         assertTrue(usage.queued().isEmpty())
     }
 
+    @Test fun aTappedReportIsSentOnceWhileTheSwitchIsOffAndWaitsOfflineForTheDailySend() = runBlocking {
+        on = false
+        usage.failed(Report.OPTIONS, "Failed", link, null)
+        assertTrue(posts.isEmpty())
+        usage.consentedFailure(Report.OPTIONS, "AdultWrongList", link, "2026.10.01")
+        val sent = JSONObject(posts.single().second)
+        assertEquals("AdultWrongList", sent.getString("code")); assertEquals("options", sent.getString("stage"))
+        assertEquals(link, sent.getString("link")); assertEquals("failure", sent.getString("kind"))
+        answer = false; posts.clear()
+        usage.consentedFailure(Report.OPTIONS, "AdultWrongYtdlp", link, null)
+        usage.clear()
+        answer = true; posts.clear()
+        usage.sendDaily()
+        assertEquals(listOf("AdultWrongYtdlp"), posts.map { JSONObject(it.second).getString("code") })
+        posts.clear()
+        usage.sendDaily()
+        assertTrue(posts.isEmpty())
+    }
+
     @Test fun atMostTwentyFailureReportsADay() = runBlocking {
         repeat(25) { usage.failed(Report.DOWNLOAD, "Failed", link, null) }
         assertEquals(Usage.MAX_REPORTS, posts.size)

@@ -20,6 +20,8 @@ interface UsageEvents {
     fun site(link: String?) {}
     /** A failed download or link read, sent now with its exact link; kept for the daily send if that POST fails. */
     fun failed(stage: String, code: String, link: String?, engineVersion: String?) {}
+    /** A report the person asked for by tapping a button (consent): sent even while Help improve is off. Never counted or capped. */
+    fun consentedFailure(stage: String, code: String, link: String?, engineVersion: String?) {}
     object None : UsageEvents
 }
 
@@ -87,6 +89,44 @@ class Usage(
         }
     }
 
+    override fun consentedFailure(stage: String, code: String, link: String?, engineVersion: String?) {
+        if (link == null) return
+        val report = Report.failure(link, code, appVersion, engineVersion, sdk, stage)
+        if (report.link == null || report.code == null) return
+        val json = report.json()
+        scope.launch { sends.withLock { if (!post(InboxClient.REPORT, json)) keepConsented(json) } }
+    }
+
+    /** Offline: the tapped report waits for the daily send, and survives the switch being off (the person asked for it). */
+    private fun keepConsented(json: String) {
+        synchronized(lock) {
+            val kept = consented().filter { now() - it.first in 0..MAX_AGE_MS } + (now() to json)
+            prefs.edit().putString(CONSENTED, JSONArray(kept.takeLast(MAX_CONSENTED).map { JSONObject().put("at", it.first).put("json", it.second) }).toString()).commit()
+        }
+    }
+
+    private fun consented(): List<Pair<Long, String>> = try {
+        val array = JSONArray(prefs.getString(CONSENTED, "[]"))
+        (0 until array.length()).map { array.getJSONObject(it).let { o -> o.getLong("at") to o.getString("json") } }
+    } catch (_: org.json.JSONException) { emptyList() }
+
+    /** Sends tapped reports first; the first failed POST keeps the rest. Counts nothing against the daily cap. */
+    private suspend fun sendConsented(): Boolean {
+        for ((at, json) in synchronized(lock) { consented() }) {
+            if (now() - at !in 0..MAX_AGE_MS) { dropConsented(at, json); continue }
+            if (!post(InboxClient.REPORT, json)) return false
+            dropConsented(at, json)
+        }
+        return true
+    }
+
+    private fun dropConsented(at: Long, json: String) {
+        synchronized(lock) {
+            val left = consented().filterNot { it.first == at && it.second == json }
+            prefs.edit().putString(CONSENTED, JSONArray(left.map { JSONObject().put("at", it.first).put("json", it.second) }).toString()).commit()
+        }
+    }
+
     /** Switch off: drop payloads, keeping only the successful usage day and daily failure-slot counters. Call off the main thread. */
     fun clear() {
         synchronized(lock) {
@@ -94,7 +134,9 @@ class Usage(
             val day = prefs.getLong(USAGE_DAY, -1)
             val slotDay = prefs.getLong(SLOT_DAY, -1)
             val slots = prefs.getInt(SLOTS, -1)
+            val tapped = prefs.getString(CONSENTED, null)
             prefs.edit().clear().apply {
+                if (tapped != null) putString(CONSENTED, tapped)
                 if (day >= 0) putLong(USAGE_DAY, day)
                 if (slotDay >= 0) putLong(SLOT_DAY, slotDay)
                 if (slots >= 0) putInt(SLOTS, slots)
@@ -112,7 +154,7 @@ class Usage(
      * keeps the rest; at most [MAX_POSTS] requests, under the inbox's per-minute limit.
      */
     suspend fun sendDaily() = sends.withLock {
-        if (!enabled()) { clear(); return@withLock }
+        if (!enabled()) { clear(); sendConsented(); return@withLock }
         val started = synchronized(lock) { expire(); generation }
         var posts = 0
         // Update work may run more often than daily. Persist the successful UTC day across process restarts.
@@ -131,6 +173,7 @@ class Usage(
                 edit.putLong(SINCE, now()).putLong(USAGE_DAY, now() / DAY_MS).commit()
             }
         }
+        if (!sendConsented()) return@withLock
         crash.pending()?.let { text ->
             val report = Report.crash(text, appVersion, crash.engineVersion(), sdk)
             if (!on(started)) return@withLock
@@ -224,6 +267,7 @@ class Usage(
         const val MAX_N = 10_000
         const val MAX_REPORTS = 20
         const val MAX_SITES = 50
+        const val MAX_CONSENTED = 5
         /** Requests per daily run; the inbox allows 10 a minute per address. */
         const val MAX_POSTS = 8
         private const val DAY_MS = 86_400_000L
@@ -231,6 +275,7 @@ class Usage(
         private const val COUNT = "c:"
         private const val SINCE = "since"
         private const val QUEUE = "failures"
+        private const val CONSENTED = "consented"
         private const val SLOT_DAY = "slot_day"
         private const val USAGE_DAY = "usage_day"
         private const val SLOTS = "slots"

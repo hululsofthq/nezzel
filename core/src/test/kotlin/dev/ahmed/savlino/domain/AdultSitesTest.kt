@@ -15,4 +15,15 @@ class AdultSitesTest {
             "youtube.com" to false, "com" to false, "" to false, null to false, "192.168.1.10" to false,
         ).forEach { (host, blocked) -> assertEquals(blocked, sites.blocks(host), host.toString()) }
     }
+
+    @Test fun ageFlagBlocksOnlyOutsideTheKnownPlatforms() {
+        listOf(
+            // known platforms age-gate non-adult videos too: never blocked by the flag
+            Triple("Youtube", 18, false), Triple("Facebook", 18, false), Triple("Instagram", 18, false), Triple("TikTok", 18, false),
+            Triple("Twitter", 18, false), Triple("Reddit", 18, false), Triple("Vimeo", 18, false), Triple("Dailymotion", 18, false),
+            Triple("Generic", 18, true), Triple("SomeTube", 21, true),
+            Triple("Generic", 17, false), Triple("Generic", 0, false), Triple("Generic", null, false),
+            Triple(null, 18, false), Triple("", 18, false),
+        ).forEach { (key, age, blocked) -> assertEquals(blocked, AdultSites.blockedByAge(key, age), "$key $age") }
+    }
 }

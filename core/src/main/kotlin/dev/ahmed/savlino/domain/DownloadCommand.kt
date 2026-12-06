@@ -5,7 +5,9 @@ data class LinkRevision(val link: ValidatedLink, val revision: Long) {
     fun matches(other: LinkRevision): Boolean = revision == other.revision && link.rawUrl == other.link.rawUrl
 }
 class Inspection(val source: LinkRevision, val engineVersion: String, formats: List<Format>, presets: List<PresetChoice> = emptyList(),
-    title: String? = null, uploader: String? = null, durationSeconds: Long? = null, thumbnailUrl: String? = null, roughSizeBytes: Map<String, Long> = emptyMap()) {
+    title: String? = null, uploader: String? = null, durationSeconds: Long? = null, thumbnailUrl: String? = null, roughSizeBytes: Map<String, Long> = emptyMap(),
+    /** yt-dlp's age_limit and extractor key, read only to refuse adult sites outside the big platforms; never persisted. */
+    val ageLimit: Int? = null, val extractorKey: String? = null) {
     /** Opaque memory-cache identity; never persisted in the job journal. */
     val inspectionId: String = java.util.UUID.randomUUID().toString()
     val title = PreviewMetadata.text(title, 300)

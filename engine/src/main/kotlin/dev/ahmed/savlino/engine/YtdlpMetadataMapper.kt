@@ -202,6 +202,8 @@ object YtdlpMetadataMapper {
             uploader = displayText(root.text("uploader"), 120, tiktok) ?: displayText(root.text("channel"), 120, tiktok),
             durationSeconds = root.get("duration")?.takeIf { it.isNumber }?.doubleValue()
                 ?.takeIf { it.isFinite() && it >= 1 && it <= PreviewMetadata.MAX_DURATION_SECONDS }?.roundToLong(),
+            ageLimit = root.get("age_limit")?.takeIf { it.isIntegralNumber }?.asInt(),
+            extractorKey = root.text("extractor_key"),
             thumbnailUrl = thumbnail(root),
             roughSizeBytes = roughSizes)
     }
