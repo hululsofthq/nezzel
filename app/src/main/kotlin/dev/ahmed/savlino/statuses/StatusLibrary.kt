@@ -10,9 +10,12 @@ data class StatusApp(val packageName: String, val label: String)
 /** One account folder of one app ("Account 1/2" by folder order; no names exist on disk). */
 data class StatusSource(val packageName: String, val accountIndex: Int)
 
-/** A status file as listed through the folder grant. Unknown size/time stay null, never guessed. */
+/**
+ * A status file as listed through the folder grant. Unknown size/time stay null, never guessed. [done]: opened in the
+ * viewer on this phone (saved ones count as done on screen).
+ */
 data class StatusItem(val uri: Uri, val source: StatusSource, val isVideo: Boolean, val mimeType: String,
-    val sizeBytes: Long?, val lastModifiedMillis: Long?, val saved: Boolean, val isNew: Boolean)
+    val sizeBytes: Long?, val lastModifiedMillis: Long?, val saved: Boolean, val isNew: Boolean, val done: Boolean = false)
 
 sealed interface StatusAccess {
     /** No WhatsApp-family app is installed. */
@@ -47,6 +50,8 @@ interface StatusLibrary {
      * even when the cancel came late, and is marked for later loads; otherwise a cancelled caller gets the cancellation.
      */
     suspend fun saveOne(item: StatusItem): StatusSaveResult
+    /** The status was opened in the viewer: it stays done (dimmed) on later loads while its file exists. */
+    fun markDone(item: StatusItem) {}
     /** The tab showed at least one unsaved status in this visit (counts only). */
     fun readyShown() {}
     /** Releases the grant. */

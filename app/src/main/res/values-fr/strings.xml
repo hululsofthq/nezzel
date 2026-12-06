@@ -482,7 +482,14 @@
     <string name="statuses_filter_all">Tous</string>
     <string name="statuses_filter_photos">Photos</string>
     <string name="statuses_filter_videos">Vidéos</string>
-    <string name="statuses_hide_saved">Masquer les enregistrés</string>
+    <string name="statuses_hide_done">Masquer les terminés</string>
+    <string name="statuses_done">Terminé</string>
+    <string name="statuses_filter_short">Moins de %1$s\u00A0s</string>
+    <string name="statuses_filter_long">%1$s\u00A0s ou plus</string>
+    <string name="statuses_filter_sound">Avec son</string>
+    <string name="statuses_checking_videos">Vérification des vidéos…</string>
+    <string name="statuses_sort_accessibility">Trier les statuts\u00A0: %1$s</string>
+    <string name="statuses_sort_longest">Les plus longs</string>
     <string name="statuses_new">Nouveau</string>
     <string name="statuses_account_n">Compte %1$s</string>
     <string name="statuses_open">Ouvrir</string>

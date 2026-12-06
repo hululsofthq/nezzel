@@ -11,7 +11,7 @@ import dev.ahmed.savlino.statuses.StatusLibrary
 import dev.ahmed.savlino.statuses.StatusSource
 
 /**
- * Keeps the tab's state, and the copies it runs, through a rotation. The opened account, filter and hide-saved also
+ * Keeps the tab's state, and the copies it runs, through a rotation. The opened account, filters, sort and hide-done also
  * survive process death; the first load drops an account whose folder is gone.
  */
 class StatusesHost(handle: SavedStateHandle) : ViewModel() {
@@ -24,19 +24,23 @@ class StatusesHost(handle: SavedStateHandle) : ViewModel() {
                 state?.let {
                     putString(ACCOUNT, it.account?.let { source -> "${source.accountIndex}/${source.packageName}" })
                     putString(FILTER, it.filter.name)
-                    putBoolean(HIDE_SAVED, it.hideSaved)
+                    putString(VIDEO_FILTER, it.videoFilter.name)
+                    putString(SORT, it.sort.name)
+                    putBoolean(HIDE_DONE, it.hideDone)
                 }
             }
         }
     }
 
-    fun state(library: StatusLibrary?, visits: StatusVisits? = null): StatusesState = state ?: run {
+    fun state(library: StatusLibrary?, visits: StatusVisits? = null, facts: StatusFactsReader? = null): StatusesState = state ?: run {
         val opened = restored?.getString(ACCOUNT)?.split('/', limit = 2)?.let { (index, pkg) ->
             index.toIntOrNull()?.let { StatusSource(pkg, it) }
         }
-        StatusesState(library, viewModelScope, opened, visits).apply {
+        StatusesState(library, viewModelScope, opened, visits, facts).apply {
             restored?.getString(FILTER)?.let { name -> StatusFilter.entries.firstOrNull { it.name == name } }?.let { filter = it }
-            hideSaved = restored?.getBoolean(HIDE_SAVED) ?: false
+            restored?.getString(VIDEO_FILTER)?.let { name -> VideoFilter.entries.firstOrNull { it.name == name } }?.let { videoFilter = it }
+            restored?.getString(SORT)?.let { name -> StatusSort.entries.firstOrNull { it.name == name } }?.let { sort = it }
+            hideDone = restored?.getBoolean(HIDE_DONE) ?: false
         }.also { state = it }
     }
 
@@ -44,7 +48,9 @@ class StatusesHost(handle: SavedStateHandle) : ViewModel() {
         const val KEY = "statuses"
         const val ACCOUNT = "account"
         const val FILTER = "filter"
-        const val HIDE_SAVED = "hideSaved"
+        const val VIDEO_FILTER = "videoFilter"
+        const val SORT = "sort"
+        const val HIDE_DONE = "hideDone"
     }
 }
 
@@ -52,5 +58,9 @@ class StatusesHost(handle: SavedStateHandle) : ViewModel() {
 fun rememberStatusesState(library: StatusLibrary?): StatusesState {
     val host = viewModel<StatusesHost>()
     val context = androidx.compose.ui.platform.LocalContext.current
-    return remember(host, library) { host.state(library, library?.let { dev.ahmed.savlino.locale.AppPreferences(context).statusVisits }) }
+    val facts = LocalStatusFacts.current
+    return remember(host, library) {
+        host.state(library, library?.let { dev.ahmed.savlino.locale.AppPreferences(context).statusVisits },
+            library?.let { facts ?: SystemStatusFacts(context) })
+    }
 }
