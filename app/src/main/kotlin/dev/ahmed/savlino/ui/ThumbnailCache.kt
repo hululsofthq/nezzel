@@ -45,6 +45,9 @@ class ThumbnailCache(val maxBytes: Int, private val now: () -> Long = { android.
 
     operator fun get(key: String): Bitmap? = cache.get(key)
 
+    /** Runs [work] under the same decode limit as pictures, for metadata reads that open the same files. */
+    suspend fun <T> limited(work: suspend () -> T): T = decodes.withPermit { work() }
+
     /** A picture bigger than an eighth of the budget (a full-screen viewer page) is not kept: it would evict the lists. */
     fun put(key: String, bitmap: Bitmap) { if (bitmap.allocationByteCount <= maxBytes / 8) cache.put(key, bitmap) }
 
@@ -79,11 +82,11 @@ class ThumbnailCache(val maxBytes: Int, private val now: () -> Long = { android.
     fun clear() { cache.evictAll(); synchronized(lock) { misses.clear() } }
 
     companion object {
-        const val DECODES = 2
+        const val DECODES = 4
         const val MISS_MS = 30_000L
         private const val MAX_MISSES = 256
-        /** 1/16 of the app's heap class: 8 MB on a 128 MB phone, about 30 list thumbnails. */
-        fun budget(memoryClassMb: Int): Int = memoryClassMb * 1024 * 1024 / 16
+        /** 1/8 of the app's heap class: 32 MB on a 256 MB phone, about 45 Statuses tiles (decoded to cover them, ~0.7 MB each). */
+        fun budget(memoryClassMb: Int): Int = memoryClassMb * 1024 * 1024 / 8
 
         /** Revision comes from the listing, never a provider query during composition. Unknown fields stay null. */
         fun key(uri: Uri, size: Int, fileSize: Long? = null, modifiedMillis: Long? = null) =

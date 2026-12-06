@@ -34,9 +34,11 @@ class ThumbnailCacheTest {
 
     private fun picture(w: Int, h: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
 
-    @Test fun budgetIsASixteenthOfTheHeapClassAndEvictsByBytes() {
-        assertEquals(8 * 1024 * 1024, ThumbnailCache.budget(128))
-        assertEquals(16 * 1024 * 1024, ThumbnailCache.budget(256))
+    @Test fun budgetIsAnEighthOfTheHeapClassAndEvictsByBytes() {
+        assertEquals(16 * 1024 * 1024, ThumbnailCache.budget(128))
+        assertEquals(32 * 1024 * 1024, ThumbnailCache.budget(256))
+        // A 256 MB phone keeps at least ~40 Statuses tiles (320x569 ARGB each) so flinging back does not re-decode.
+        assertTrue(ThumbnailCache.budget(256) / (320 * 569 * 4) >= 40)
         val cache = ThumbnailCache(3 * 100 * 100 * 4 * 8)
         // Bigger than an eighth of the budget (a viewer page): never kept.
         cache.put("big", picture(400, 400))
