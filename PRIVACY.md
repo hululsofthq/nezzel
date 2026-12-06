@@ -41,6 +41,6 @@ While Settings → Advanced → Help improve Nezzel is on:
 - Crashes also go to Sentry (sentry.io), a crash-reporting service: the error type and the code path that led to it (a stack trace), the app version, the Android version and the phone brand. No ID, links, titles, file names, error text or phone model. Sentry adds your country.
 - Your IP address is never stored.
 
-Turn it off and nothing is sent; anything not yet sent is deleted.
+Turn it off and nothing is sent; anything not yet sent is deleted. One exception: if Nezzel refuses a site as an adult site and you tap "Not an adult site? Let us know", that one link is sent to Nezzel so we can check it, even with Help improve Nezzel off.
 
 The website (nezzel.hululsoft.mr) counts visits anonymously: which parts of the page were seen and which buttons were tapped, as daily totals, with no cookies and no IP address. It also uses Cloudflare Web Analytics, which counts page views without cookies.

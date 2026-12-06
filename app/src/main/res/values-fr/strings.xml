@@ -83,6 +83,11 @@
     <string name="not_a_post_body">Ce lien ouvre l’accueil du site — la publication a peut-être été supprimée\u00A0: copiez à nouveau son lien</string>
     <string name="private_title">Connexion requise</string>
     <string name="private_body">Ce contenu nécessite une connexion — Nezzel enregistre seulement les publications publiques</string>
+    <string name="adult_blocked_title">Désolé, Nezzel ne télécharge pas depuis ce site</string>
+    <string name="adult_blocked_body">Que Dieu nous pardonne à tous et nous aide à nous éloigner du contenu pour adultes</string>
+    <string name="adult_report_button">Ce n’est pas un site pour adultes ? Dites-le-nous</string>
+    <string name="adult_report_note">Ce lien est envoyé à Nezzel</string>
+    <string name="adult_report_thanks">Merci, nous allons vérifier</string>
     <string name="source_refused_title">Le site refuse l’accès</string>
     <string name="source_refused_body">Le site a bloqué cette connexion. Réessayez plus tard ou passez du Wi-Fi aux données mobiles</string>
     <string name="protected_title">Cette vidéo est protégée</string>

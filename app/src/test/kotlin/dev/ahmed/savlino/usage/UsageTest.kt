@@ -155,6 +155,49 @@ class UsageTest {
         assertTrue(usage.queued().isEmpty())
     }
 
+    @Test fun aTappedReportIsSentOnceWhileTheSwitchIsOffAndWaitsOfflineForTheDailySend() = runBlocking {
+        on = false
+        usage.failed(Report.OPTIONS, "Failed", link, null)
+        assertTrue(posts.isEmpty())
+        usage.consentedFailure(Report.OPTIONS, "AdultWrongList", link, "2026.10.01")
+        val sent = JSONObject(posts.single().second)
+        assertEquals("AdultWrongList", sent.getString("code")); assertEquals("options", sent.getString("stage"))
+        assertEquals(link, sent.getString("link")); assertEquals("failure", sent.getString("kind"))
+        answer = false; posts.clear()
+        usage.consentedFailure(Report.OPTIONS, "AdultWrongYtdlp", link, null)
+        usage.clear()
+        answer = true; posts.clear()
+        usage.sendDaily()
+        assertEquals(listOf("AdultWrongYtdlp"), posts.map { JSONObject(it.second).getString("code") })
+        posts.clear()
+        usage.sendDaily()
+        assertTrue(posts.isEmpty())
+    }
+
+    @Test fun aQueuedTappedReportAsksForItsOwnSendAndTheOneShotSendsOnlyThat() = runBlocking {
+        var asked = 0
+        val tapped = Usage(prefs, { on }, { path, json -> posts += path to json; answer }, CoroutineScope(Dispatchers.Unconfined),
+            "0.5.0", 400, 35, { emptyList() }, object : Usage.Crashes {
+                override fun pending() = null; override fun delete() {}; override fun engineVersion() = null
+            }, now = { clock }, onConsentedQueued = { asked++ })
+        on = false; answer = false
+        tapped.consentedFailure(Report.OPTIONS, "AdultWrongList", link, null)
+        assertEquals(1, asked)
+        answer = true; posts.clear()
+        tapped.count(UsageKeys.PASTE)
+        tapped.sendConsentedOnly()
+        assertEquals(listOf(InboxClient.REPORT), posts.map { it.first })
+        assertFalse(tapped.hasConsented())
+    }
+
+    @Test fun tappedReportsCountTowardTheDailyRunLimit() = runBlocking {
+        repeat(5) { answer = false; usage.consentedFailure(Report.OPTIONS, "AdultWrongList", "$link$it", null) }
+        repeat(8) { usage.failed(Report.DOWNLOAD, "Failed", "$link$it", null) }
+        answer = true; posts.clear()
+        usage.sendDaily()
+        assertTrue("posts ${posts.size}", posts.size <= Usage.MAX_POSTS)
+    }
+
     @Test fun atMostTwentyFailureReportsADay() = runBlocking {
         repeat(25) { usage.failed(Report.DOWNLOAD, "Failed", link, null) }
         assertEquals(Usage.MAX_REPORTS, posts.size)

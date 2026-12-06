@@ -37,6 +37,7 @@ class DownloadCoordinator(
     parallelDownloads: StateFlow<Int> = MutableStateFlow(2),
     thermalStatus: StateFlow<Int> = MutableStateFlow(android.os.PowerManager.THERMAL_STATUS_NONE),
     private val usage: UsageEvents = UsageEvents.None,
+    private val adultSites: () -> dev.ahmed.savlino.domain.AdultSites = { dev.ahmed.savlino.domain.AdultSites.None },
     private val probe: dev.ahmed.savlino.media.MediaProbe = dev.ahmed.savlino.media.AndroidMediaProbe(context),
     private val checkTimeoutMs: Long = CHECK_TIMEOUT_MS,
     private val previewArtwork: suspend (String) -> android.graphics.Bitmap? = { dev.ahmed.savlino.ui.ThumbnailLoader().load(it) },
@@ -71,7 +72,7 @@ class DownloadCoordinator(
             activeDone[id]?.await()
             this@DownloadCoordinator.removeFailed(id)
         }
-    }, parallelDownloads, thermalStatus) }
+    }, parallelDownloads, thermalStatus, adultSites, usage) }
 
     private val playlistRefresh = MutableStateFlow(0L)
     /** Called by the later sheet only after its Download-N tap. */

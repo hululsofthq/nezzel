@@ -24,7 +24,9 @@ enum class DownloadError {
     /** Transfer finished, but preparing or publishing the file failed; Retry keeps the completed bytes. */
     PostTransferFailed,
     /** A paused job's confirmation aged out; its files are discarded, but an explicit Retry can inspect its link again. */
-    PausedExpired;
+    PausedExpired,
+    /** An adult site (built-in list, or yt-dlp's 18+ flag outside the big platforms): never read, never saved (owner 2026-12-06). */
+    AdultBlocked;
 
     val confirmationExpired: Boolean get() = this == FormatExpired || this == PausedExpired
 
@@ -45,7 +47,7 @@ enum class DownloadError {
         PostTransferFailed, SaveFailed, FolderUnavailable -> FailureStage.SAVE
         InvalidInput, Unsupported, LoginRequired, DrmProtected, EngineUnavailable, NoFormats, Network, Offline,
         FormatExpired, InsufficientSpace, ExecutionRestricted, Interrupted, Failed, Cancelled, NoVideo, Unavailable,
-        NotAPost, SourceRefused, StoppedByBattery, ForegroundDenied, PhotoPost, PausedExpired -> FailureStage.TRANSFER
+        NotAPost, SourceRefused, StoppedByBattery, ForegroundDenied, PhotoPost, PausedExpired, AdultBlocked -> FailureStage.TRANSFER
     }
 
     /** The person may Retry the same confirmed download. A row's stored retryable flag never exceeds this. */
@@ -53,7 +55,7 @@ enum class DownloadError {
         Network, Offline, InsufficientSpace, MergeFailed, ConvertFailed, PostTransferFailed, SaveFailed, FolderUnavailable,
         ExecutionRestricted, Interrupted, StoppedByBattery, ForegroundDenied, Failed, EngineUnavailable, PausedExpired -> true
         InvalidInput, Unsupported, LoginRequired, DrmProtected, NoFormats, FormatExpired, Cancelled, NoVideo,
-        Unavailable, NotAPost, SourceRefused, PhotoPost -> false
+        Unavailable, NotAPost, SourceRefused, PhotoPost, AdultBlocked -> false
     }
 
     /**
@@ -65,7 +67,7 @@ enum class DownloadError {
         StoppedByBattery, ForegroundDenied, ConvertFailed, PostTransferFailed -> true
         InvalidInput, Unsupported, LoginRequired, DrmProtected, EngineUnavailable, NoFormats, Network, Offline,
         FormatExpired, InsufficientSpace, MergeFailed, SaveFailed, FolderUnavailable, ExecutionRestricted, Interrupted,
-        Failed, Cancelled, NoVideo, Unavailable, NotAPost, SourceRefused, PhotoPost, PausedExpired -> false
+        Failed, Cancelled, NoVideo, Unavailable, NotAPost, SourceRefused, PhotoPost, PausedExpired, AdultBlocked -> false
     }
 
     /**
@@ -77,7 +79,7 @@ enum class DownloadError {
         InvalidInput, Unsupported, LoginRequired, DrmProtected, EngineUnavailable, NoFormats, FormatExpired,
         InsufficientSpace, MergeFailed, ConvertFailed, PostTransferFailed, SaveFailed, FolderUnavailable, ExecutionRestricted,
         Interrupted, Failed, Cancelled, NoVideo, Unavailable, NotAPost, SourceRefused, StoppedByBattery,
-        ForegroundDenied, PhotoPost, PausedExpired -> false
+        ForegroundDenied, PhotoPost, PausedExpired, AdultBlocked -> false
     }
 
     /** A stop from outside the save (system, battery, network, space, folder grant): an unfinished save keeps it as its reason. */
@@ -85,7 +87,7 @@ enum class DownloadError {
         Interrupted, StoppedByBattery, Network, InsufficientSpace, FolderUnavailable -> true
         InvalidInput, Unsupported, LoginRequired, DrmProtected, EngineUnavailable, NoFormats, Offline, FormatExpired,
         MergeFailed, ConvertFailed, PostTransferFailed, SaveFailed, ExecutionRestricted, Failed, Cancelled, NoVideo, Unavailable,
-        NotAPost, SourceRefused, ForegroundDenied, PhotoPost, PausedExpired -> false
+        NotAPost, SourceRefused, ForegroundDenied, PhotoPost, PausedExpired, AdultBlocked -> false
     }
 
     /** The device or a later step ended it, not the link: reading the link again (re-extraction) would not help. */
@@ -93,7 +95,7 @@ enum class DownloadError {
         Network, Offline, InsufficientSpace, MergeFailed, ConvertFailed, PostTransferFailed, SaveFailed, FolderUnavailable,
         ExecutionRestricted, Interrupted, Cancelled -> true
         InvalidInput, Unsupported, LoginRequired, DrmProtected, EngineUnavailable, NoFormats, FormatExpired, Failed,
-        NoVideo, Unavailable, NotAPost, SourceRefused, StoppedByBattery, ForegroundDenied, PhotoPost, PausedExpired -> false
+        NoVideo, Unavailable, NotAPost, SourceRefused, StoppedByBattery, ForegroundDenied, PhotoPost, PausedExpired, AdultBlocked -> false
     }
 
     companion object {

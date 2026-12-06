@@ -359,6 +359,7 @@ class DownloadNotifications(private val base: Context,
             DownloadError.NoFormats -> R.string.no_formats_title
             DownloadError.NoVideo -> R.string.no_video_title
             DownloadError.PhotoPost -> R.string.multi_link_photo_post
+            DownloadError.AdultBlocked -> R.string.adult_blocked_title
             DownloadError.Unavailable -> R.string.video_gone_title
             DownloadError.NotAPost -> R.string.not_a_post_title
             DownloadError.EngineUnavailable -> R.string.unavailable_title

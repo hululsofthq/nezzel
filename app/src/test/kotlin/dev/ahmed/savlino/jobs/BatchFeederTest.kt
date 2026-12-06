@@ -45,7 +45,41 @@ class BatchFeederTest {
         }
     }
     @After fun close() { jobs.close() }
-    private fun feeder() = BatchFeeder(batches, engine, actions, limit, heat)
+    private fun feeder(adult: AdultSites = AdultSites.None, usage: dev.ahmed.savlino.usage.UsageEvents = dev.ahmed.savlino.usage.UsageEvents.None) =
+        BatchFeeder(batches, engine, actions, limit, heat, { adult }, usage)
+    private class CountingUsage : dev.ahmed.savlino.usage.UsageEvents {
+        val keys = mutableListOf<String>(); val failures = mutableListOf<String>()
+        override fun count(key: String) { keys += key }
+        override fun failed(stage: String, code: String, link: String?, engineVersion: String?) { failures += code }
+    }
+
+    @Test fun anAdultLinkInABatchIsSkippedCalmlyBeforeAnyNetworkOrDownload() = runBlocking {
+        create(2)
+        val usage = CountingUsage()
+        feeder(AdultSites.parse(sequenceOf("youtube.com")), usage).tick()
+        assertEquals(0, engine.calls)
+        assertTrue(jobs.all().isEmpty())
+        assertEquals(listOf(BatchItemState.SKIPPED, BatchItemState.SKIPPED), batches.items("batch").map { it.state })
+        assertTrue(batches.items("batch").all { it.error == DownloadError.AdultBlocked })
+        assertEquals(2, usage.keys.count { it == dev.ahmed.savlino.usage.UsageKeys.BLOCKED_ADULT })
+        assertTrue(usage.failures.isEmpty())
+    }
+
+    @Test fun anAgeFlaggedUnknownSiteIsSkippedAfterTheReadButAKnownPlatformIsNot() = runBlocking {
+        create(1)
+        engine.ageLimit = 18; engine.extractorKey = "Generic"
+        feeder().tick()
+        assertEquals(BatchItemState.SKIPPED, batches.items("batch").single().state)
+        assertEquals(DownloadError.AdultBlocked, batches.items("batch").single().error)
+        assertTrue(jobs.all().isEmpty())
+    }
+
+    @Test fun aKnownPlatformWithTheAgeFlagStillDownloadsInABatch() = runBlocking {
+        create(1)
+        engine.ageLimit = 18; engine.extractorKey = "Youtube"
+        feeder().tick()
+        assertEquals(1, jobs.all().size)
+    }
     private fun create(count: Int = 12, preset: Preset = Preset.BALANCED) {
         assertTrue(batches.create("batch", "Fixture", preset, batchItems(count)))
     }
@@ -944,6 +978,8 @@ class BatchFeederTest {
         var duringInspect: suspend () -> Unit = {}
         var onCancel: (String) -> Unit = {}
         var thumbnail: String? = null
+        var ageLimit: Int? = null
+        var extractorKey: String? = null
         val inspections = mutableListOf<Inspection>()
         var cached: Inspection? = null
         override suspend fun inspectFresh(source: LinkRevision, operationId: String): InspectResult {
@@ -956,7 +992,7 @@ class BatchFeederTest {
             calls++
             (failure ?: failFor(source))?.let { return InspectResult.Failure(it) }
             return InspectResult.Success(Inspection(LinkRevision(source.link, inspectionRevision), version, formats,
-                if (failAfter != null && calls > failAfter!!) emptyList() else presets, thumbnailUrl = thumbnail).also { inspections += it })
+                if (failAfter != null && calls > failAfter!!) emptyList() else presets, thumbnailUrl = thumbnail, ageLimit = ageLimit, extractorKey = extractorKey).also { inspections += it })
         }
         override suspend fun download(command: DownloadCommand, directory: File, progress: (EngineEvent) -> Unit): TransferResult = error("No transfers in feeder tests")
         override fun cancel(operationId: String) = onCancel(operationId)

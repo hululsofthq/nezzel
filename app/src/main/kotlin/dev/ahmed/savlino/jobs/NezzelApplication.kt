@@ -21,7 +21,7 @@ open class NezzelApplication : Application(), Configuration.Provider {
     private val thermalStatus = MutableStateFlow(android.os.PowerManager.THERMAL_STATUS_NONE)
     private val thermalListener = android.os.PowerManager.OnThermalStatusChangedListener { thermalStatus.value = it }
     open val downloads by lazy { DownloadCoordinator(this, parallelDownloads = preferences.parallelDownloadsFlow,
-        thermalStatus = thermalStatus, usage = usage).also { it.maintenance.onResult = { key -> usage.count(key) } } }
+        thermalStatus = thermalStatus, usage = usage, adultSites = { adultSites }).also { it.maintenance.onResult = { key -> usage.count(key) } } }
     // A failed background step (job store, widget, update schedule) must not close the app; the next launch retries it.
     private val contained = CoroutineExceptionHandler { _, _ -> }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + contained)
@@ -42,7 +42,13 @@ open class NezzelApplication : Application(), Configuration.Provider {
                 override fun pending() = crashes.pending()
                 override fun delete() = crashes.deleteReports()
                 override fun engineVersion() = downloads.maintenance.state.value.version
-            })
+            }, onConsentedQueued = ::scheduleConsentedSend)
+    }
+    /** A tapped wrong-block report that could not go out is sent once the phone is online, even with updates and Help improve off. */
+    private fun scheduleConsentedSend() {
+        androidx.work.WorkManager.getInstance(this).enqueueUniqueWork("consented-report", androidx.work.ExistingWorkPolicy.REPLACE,
+            androidx.work.OneTimeWorkRequestBuilder<dev.ahmed.savlino.usage.ConsentedReportWorker>()
+                .setConstraints(androidx.work.Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build()).build())
     }
     /** Off clears every counter, queued report and the crash file at once; the daily work stays only for what is on. */
     fun chooseHelpImprove(on: Boolean) {
@@ -55,6 +61,11 @@ open class NezzelApplication : Application(), Configuration.Provider {
     val widgets by lazy { dev.ahmed.savlino.shortcuts.WidgetUpdater(this, downloads.progress, playlistBatches, artwork = { downloads.artwork.load(it) }) }
     /** One-shot image Save: no journal or worker; leftovers of a killed Save are swept at start. */
     open val media by lazy { dev.ahmed.savlino.media.MediaServices(this, { downloads.engine }, scope, usage) }
+    /** Built-in adult-site list (assets/adult, scripts/update-adult-domains.sh): read once, on first use. */
+    val adultSites: dev.ahmed.savlino.domain.AdultSites by lazy {
+        runCatching { assets.open("adult/domains.txt").bufferedReader().useLines { dev.ahmed.savlino.domain.AdultSites.parse(it) } }
+            .getOrDefault(dev.ahmed.savlino.domain.AdultSites.None)
+    }
     /** What the link screens use from [media]; tests swap in fakes here. */
     internal open val imageInspect: dev.ahmed.savlino.media.ImageInspect get() = media.inspect
     internal open val imageSaver: dev.ahmed.savlino.media.ImageSaver get() = media.saver
@@ -70,6 +81,7 @@ open class NezzelApplication : Application(), Configuration.Provider {
         super.onCreate()
         registerActivityLifecycleCallbacks(visibility)
         scope.launch { tips.schedule() }
+        scope.launch { adultSites } // Off the main thread, so the first link's check does not read the list.
         // Before anything writes settings: the first start of an install decides the old-downloads offer.
         dev.ahmed.savlino.storage.OldDownloads.markFirstStart(this)
         // The heat guard is optional: a missing thermal service ("Listener failed to set") must not stop startup.
