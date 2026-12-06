@@ -604,6 +604,39 @@ class StatusesStateTest {
         assertEquals("nothing is read twice", 5, reader.reads.size)
     }
 
+    @Test fun aFileThatChangedSizeOrTimeIsReadAgain() = runTest {
+        val library = FakeStatusLibrary(ready(videos))
+        val reader = FakeStatusFacts()
+        val state = StatusesState(library, this, factsReader = reader)
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        assertEquals(6, reader.reads.size)
+        library.access = ready(videos.map { if (it.uri == videos[1].uri) it.copy(sizeBytes = it.sizeBytes!! + 1) else it })
+        state.refresh(); advanceUntilIdle()
+        assertEquals("only the changed file is opened again", listOf(2), reader.reads.drop(6))
+        state.refresh(); advanceUntilIdle()
+        assertEquals(7, reader.reads.size)
+    }
+
+    @Test fun aReadOvertakenByARescanPublishesNothing() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        // Reports the size it was read under as the length, and finishes even when cancelled (as a stuck file read would).
+        val reader = object : StatusFactsReader {
+            override suspend fun cached(items: List<StatusItem>) = emptyMap<android.net.Uri, VideoFacts>()
+            override suspend fun read(item: StatusItem): VideoFacts {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() }
+                return VideoFacts(item.sizeBytes, true)
+            }
+        }
+        val library = FakeStatusLibrary(ready(videos))
+        val state = StatusesState(library, this, factsReader = reader)
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        val changed = videos.map { it.copy(sizeBytes = it.sizeBytes!! + 5) }
+        library.access = ready(changed)
+        state.refresh(); advanceUntilIdle()
+        gate.complete(Unit); advanceUntilIdle()
+        assertEquals(changed.filter { it.isVideo }.associate { it.uri to it.sizeBytes }, state.facts.mapValues { it.value.durationMillis })
+    }
+
     @Test fun aHiddenTabReadsNoFiles() = runTest {
         val reader = FakeStatusFacts()
         val state = StatusesState(FakeStatusLibrary(ready(videos)), this, factsReader = reader)
@@ -647,5 +680,28 @@ class StatusesStateTest {
         val state = StatusesHost(handle).state(null)
         assertEquals(VideoFilter.SOUND, state.videoFilter)
         assertEquals(StatusSort.LONGEST, state.sort)
+    }
+
+    @Test fun aStackShowsItsCoverCountsEveryCopyAndSavesOnlyTheCover() = runTest {
+        val items = mixed()
+        val library = FakeStatusLibrary(ready(items))
+        val state = StatusesState(library, this, duplicates = fixedDuplicates(listOf(listOf(items[4].uri, items[7].uri))))
+        state.refresh(); advanceUntilIdle()
+        assertEquals(8, state.visible.size)
+        assertFalse(state.visible.any { it.uri == items[7].uri })
+        assertEquals(2, state.weight(items[4].uri))
+        assertEquals("chips count statuses, not tiles", FilterCounts(all = 9, photos = 4, videos = 5, new = 3), state.counts)
+        state.openPreview(state.visible.first { it.uri == items[4].uri })
+        val pages = state.previewItems.map { it.uri }
+        assertEquals("the copy follows its cover in the viewer", pages.indexOf(items[4].uri) + 1, pages.indexOf(items[7].uri))
+        state.closePreview()
+        state.selectAll()
+        assertTrue(items[4].uri in state.selection)
+        assertFalse(items[7].uri in state.selection)
+        // The cover expires: the copy stands on its own again.
+        library.access = ready(items.filter { it.uri != items[4].uri })
+        state.refresh(); advanceUntilIdle()
+        assertTrue(state.visible.any { it.uri == items[7].uri })
+        assertEquals(1, state.weight(items[7].uri))
     }
 }

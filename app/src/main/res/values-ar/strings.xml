@@ -574,6 +574,17 @@
         <item quantity="many">%1$s حالة جديدة</item>
         <item quantity="other">%1$s حالة جديدة</item>
     </plurals>
+    <string name="statuses_filter_empty">لا شيء هنا مع هذا الاختيار</string>
+    <string name="statuses_show_all">عرض الكل</string>
+    <string name="statuses_copies_badge">×%1$s</string>
+    <plurals name="statuses_copies_n">
+        <item quantity="zero">لا نسخ</item>
+        <item quantity="one">نسخة واحدة</item>
+        <item quantity="two">نسختان</item>
+        <item quantity="few">%1$s نسخ</item>
+        <item quantity="many">%1$s نسخة</item>
+        <item quantity="other">%1$s نسخة</item>
+    </plurals>
 
     <!-- Multi-media posts: naming, Downloads order, TikTok photos and sound. -->
     <string name="saved_post_position">%1$s من %2$s</string>

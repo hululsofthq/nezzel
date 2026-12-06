@@ -412,10 +412,15 @@ internal fun NavigationScaffold(route: String, jobs: () -> List<DownloadProgress
             bottomBar = { if (!rail) navigation(route, badges, onNavigate, onReselect)
                 else dev.ahmed.savlino.viewer.MiniPlayerSlot(Modifier.navigationBarsPadding().padding(horizontal = Space.m)) },
             snackbarHost = snackbarHost) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { content() }
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                CompositionLocalProvider(LocalDockPadding provides padding) { content() }
+            }
         }
     }
 }
+
+/** The tab bar's room under a tab's content; a list may draw on beneath the floating bar, padded by its bottom. */
+val LocalDockPadding = androidx.compose.runtime.compositionLocalOf<PaddingValues> { PaddingValues(0.dp) }
 
 /** Every tab, composed ahead of its first visit once the app is fully drawn and idle. */
 private val PrewarmTabs = TopLevelDestinations.map { it.route }

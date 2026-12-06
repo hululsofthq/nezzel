@@ -99,6 +99,15 @@ import kotlinx.coroutines.flow.drop
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
+import dev.ahmed.savlino.LocalDockPadding
 import kotlinx.coroutines.launch
 import dev.ahmed.savlino.R
 import dev.ahmed.savlino.downloads.ScreenHeader
@@ -205,16 +214,33 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
         "statuses_page")
     val accountsScroll = rememberLazyListState()
     val reduced = LocalReducedMotion.current
+    // The title bar leaves on scroll down and comes back on any scroll up; select mode keeps it in place.
+    val barState = rememberTopAppBarState()
+    val bar = TopAppBarDefaults.enterAlwaysScrollBehavior(barState, canScroll = { !state.selecting },
+        snapAnimationSpec = if (reduced) snap<Float>() else spring<Float>(stiffness = Spring.StiffnessMediumLow))
+    LaunchedEffect(opened, state.selecting) { barState.heightOffset = 0f }
+    val dock = LocalDockPadding.current
+    // Lists run on under the floating tabs (padded to end above them); Save N takes that place in select mode.
+    val underTabs = !state.selecting && (state.access as? StatusAccess.Ready)?.items?.isNotEmpty() == true
     Scaffold(
+        modifier = if (underTabs) Modifier.underDock(dock) else Modifier,
         topBar = {
             val ready = state.access as? StatusAccess.Ready
-            pages.SharedAxisContent(AccountDepth, joined = Joined.Bottom) { page ->
-                Crossfade(state.selecting, animationSpec = motionSpec(reduced, tween(150)), label = "statuses_bar") { selecting ->
-                    if (selecting) SelectionBar(state, language)
-                    else if (ready != null && page != null) AccountBar(state, ready, page, media, language)
-                    // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
-                    else ScreenHeader(stringResource(R.string.statuses_tab)) {
-                        if (ready != null && ready.sources.size <= 1) { SortAction(state); SelectAction(state) }
+            val barColor by animateColorAsState(if (state.selecting) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                motionSpec(reduced, tween(150)), label = "statuses_bar_color")
+            // The status bar strip stays; only the bar under it folds away.
+            Column(Modifier.background(barColor)) {
+                Spacer(Modifier.windowInsetsTopHeight(TopAppBarDefaults.windowInsets))
+                Box(Modifier.consumeWindowInsets(TopAppBarDefaults.windowInsets.only(WindowInsetsSides.Top)).collapsing(barState).clipToBounds()) {
+                    pages.SharedAxisContent(AccountDepth, joined = Joined.Bottom) { page ->
+                        Crossfade(state.selecting, animationSpec = motionSpec(reduced, tween(150)), label = "statuses_bar") { selecting ->
+                            if (selecting) SelectionBar(state, language)
+                            else if (ready != null && page != null) AccountBar(state, ready, page, media, language)
+                            // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
+                            else ScreenHeader(stringResource(R.string.statuses_tab)) {
+                                if (ready != null && ready.sources.size <= 1) { SortAction(state); SelectAction(state) }
+                            }
+                        }
                     }
                 }
             }
@@ -226,10 +252,10 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                 exit = if (reduced) ExitTransition.None else slideOutVertically(tween(Motion.STATE, easing = Motion.EaseOut)) { it / 2 } +
                     fadeOut(tween(Motion.FADE_OUT))) { SaveBar(state, language) }
         },
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { SnackbarHost(snackbar, if (underTabs) Modifier.padding(bottom = dock.calculateBottomPadding()) else Modifier) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().padding(padding).nestedScroll(bar.nestedScrollConnection), contentAlignment = Alignment.TopCenter) {
             when (val access = state.access) {
                 null -> if (!state.available) Explainer(emptyList(), media, onGrant = null) else LoadingGrid()
                 StatusAccess.NotInstalled -> Message(stringResource(R.string.statuses_not_installed))
@@ -237,13 +263,13 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                     error = if (state.wrongFolder) stringResource(R.string.statuses_wrong_folder) else null)
                 is StatusAccess.AccessLost -> Explainer(access.apps, media, onGrant = openPicker,
                     error = stringResource(if (state.wrongFolder) R.string.statuses_wrong_folder else R.string.statuses_access_lost))
-                is StatusAccess.Ready -> PullToRefreshBox(state.pulling, state::pull, Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter) {
+                is StatusAccess.Ready -> PullToRefreshBox(state.pulling, state::pull, Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    val bottom = if (underTabs) dock else null
                     if (access.items.isEmpty()) EmptyStatuses(access.apps)
                     else pages.SharedAxisContent(AccountDepth, Modifier.fillMaxSize(), Joined.Top) { page ->
                         // Decided by the page, not live state, so a leaving page never turns into the next one.
-                        if (page == null && access.sources.size > 1) AccountList(state, access, media, language, accountsScroll)
-                        else StatusGrid(state, media, language, heldWhileLeaving(state.visible))
+                        if (page == null && access.sources.size > 1) AccountList(state, access, media, language, accountsScroll, bottom)
+                        else StatusGrid(state, media, language, heldWhileLeaving(state.visible), bottom) { barState.heightOffset = 0f }
                     }
                 }
             }
@@ -253,6 +279,35 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
 }
 
 private val AccountDepth: (StatusSource?) -> Int = { if (it == null) 0 else 1 }
+
+/** Folds the bar by [state]'s offset in the layout pass only: scrolling moves it without recomposing it. */
+@OptIn(ExperimentalMaterial3Api::class)
+private fun Modifier.collapsing(state: TopAppBarState) = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+    val limit = -placeable.height.toFloat()
+    if (state.heightOffsetLimit != limit) state.heightOffsetLimit = limit
+    val height = (placeable.height + state.heightOffset).roundToInt().coerceIn(0, placeable.height)
+    layout(placeable.width, height) { placeable.place(0, height - placeable.height) }
+}
+
+/** Measures one dock taller than the room it was given and reports the room: the content draws on under the floating tabs. */
+private fun Modifier.underDock(dock: PaddingValues) = layout { measurable, constraints ->
+    val extra = dock.calculateBottomPadding().roundToPx()
+    if (extra <= 0 || !constraints.hasBoundedHeight) {
+        val placeable = measurable.measure(constraints)
+        return@layout layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+    val placeable = measurable.measure(constraints.copy(minHeight = constraints.minHeight + extra, maxHeight = constraints.maxHeight + extra))
+    layout(placeable.width, (placeable.height - extra).coerceAtLeast(constraints.minHeight)) { placeable.place(0, 0) }
+}
+
+/** The grid gutters, and room at the bottom for the floating tabs read at layout time (they grow with the music bar). */
+private class GridPadding(private val dock: PaddingValues?) : PaddingValues {
+    override fun calculateLeftPadding(layoutDirection: androidx.compose.ui.unit.LayoutDirection) = Space.gutter
+    override fun calculateRightPadding(layoutDirection: androidx.compose.ui.unit.LayoutDirection) = Space.gutter
+    override fun calculateTopPadding() = 0.dp
+    override fun calculateBottomPadding() = Space.l + (dock?.calculateBottomPadding() ?: 0.dp)
+}
 
 /** Dashed-ring mark of the tab, larger: the same generic glyph, never a messaging app's logo. */
 @Composable
@@ -328,9 +383,10 @@ private fun AppRow(app: StatusApp, media: StatusMedia) {
 }
 
 @Composable
-private fun StatusGrid(state: StatusesState, media: StatusMedia, language: String, items: List<StatusItem>) {
+private fun StatusGrid(state: StatusesState, media: StatusMedia, language: String, items: List<StatusItem>, dock: PaddingValues?,
+                       onTop: () -> Unit) {
     val scroll = rememberLazyGridState()
-    ScrollOnTabReselect { scroll.scrollToItem(0) }
+    ScrollOnTabReselect { onTop(); scroll.scrollToItem(0) }
     // Columns follow the text size: three at 100%, two from about 130%, so Save stays whole in every language.
     val columns = 104.dp * (1f + (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f) * .6f)
     // Sections are cut on the clock of this list; a new scan (every resume) moves "today" along.
@@ -338,17 +394,29 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
     val byTime = state.sort == StatusSort.NEWEST
     val sections = remember(items, byTime) { if (byTime) statusSections(items, System.currentTimeMillis()) else emptyList() }
     val entries = remember(items, sections, byTime, state.seenMark) { if (byTime) gridEntries(sections, state.seenMark) else flatEntries(items) }
+    // Headers and the pill count statuses: a stack of 3 copies counts 3, like the chips.
+    val stacks = state.stacks
+    val sectionCounts = remember(sections, stacks) { sections.associate { section -> section.key to section.items.sumOf { stacks[it.uri]?.size ?: 1 } } }
     // A new order starts from its top.
-    LaunchedEffect(state, scroll) { snapshotFlow { state.sort }.drop(1).collect { scroll.scrollToItem(0) } }
-    val chips = state.showFilters || state.showHideDone || state.showVideoFilters
+    LaunchedEffect(state, scroll) { snapshotFlow { state.sort }.drop(1).collect { onTop(); scroll.scrollToItem(0) } }
+    val chips = state.showFilters || state.showHideDone || state.showVideoFilters || state.showNew
     val checking = state.checkingFacts
-    // These rows stay in select mode, so the grid never jumps under the finger that started it.
-    val newCount = state.newCount.takeIf { it > 0 }
     val note = state.showCountNote
-    val lead = listOf(chips, checking, newCount != null, note).count { it }
-    Box(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
-        LazyVerticalGrid(GridCells.Adaptive(columns), Modifier.fillMaxSize(), state = scroll,
-            contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.l),
+    val lead = listOf(chips, checking, note).count { it }
+    val haptics = LocalHapticFeedback.current
+    val padding = remember(dock) { GridPadding(dock) }
+    BoxWithConstraints(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+        // The cell width as GridCells.Adaptive cuts it, in steps of 32 px so a resize by a pixel never decodes again.
+        val density = LocalDensity.current
+        val thumbPx = remember(maxWidth, columns, density) {
+            with(density) {
+                val room = (maxWidth - Space.gutter * 2).toPx(); val gap = Space.xs.toPx()
+                val count = ((room + gap) / (columns.toPx() + gap)).toInt().coerceAtLeast(1)
+                val cell = (room - gap * (count - 1)) / count
+                ((cell / THUMB_STEP).toInt() + 1) * THUMB_STEP
+            }
+        }
+        LazyVerticalGrid(GridCells.Adaptive(columns), Modifier.fillMaxSize(), state = scroll, contentPadding = padding,
             horizontalArrangement = Arrangement.spacedBy(Space.xs), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
             if (chips) item(key = "chips", span = { GridItemSpan(maxLineSpan) }) {
                 FilterRows(state, language)
@@ -356,29 +424,83 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
             if (checking) item(key = "checking", span = { GridItemSpan(maxLineSpan) }, contentType = "checking") {
                 CheckingLine(Modifier.animateItem())
             }
-            newCount?.let { count ->
-                item(key = "new", span = { GridItemSpan(maxLineSpan) }, contentType = "new") {
-                    NewRow(count, language, state::selectNew.takeIf { !state.selecting }, Modifier.animateItem())
-                }
-            }
             if (note) item(key = "count-note", span = { GridItemSpan(maxLineSpan) }, contentType = "note") {
                 CountNote(state::dismissCountNote, Modifier.animateItem())
             }
             items(entries, key = { it.key }, span = { if (it is GridEntry.Status) GridItemSpan(1) else GridItemSpan(maxLineSpan) },
                 contentType = { when (it) { is GridEntry.Header -> "header"; GridEntry.SeenBefore -> "seen"; is GridEntry.Status -> "status" } }) { entry ->
                 when (entry) {
-                    is GridEntry.Header -> SectionHeader(entry.section, state, language, Modifier.animateItem())
+                    is GridEntry.Header -> SectionHeader(entry.section, sectionCounts[entry.section.key] ?: entry.section.items.size, state, language,
+                        Modifier.animateItem())
                     GridEntry.SeenBefore -> SeenBeforeLine(Modifier.animateItem())
                     is GridEntry.Status -> Box(Modifier.animateItem()) {
                         val item = entry.item
-                        StatusTile(item, media, item.done, state.selecting, item.uri in state.selection, item.uri in state.pending,
-                            onClick = { if (state.selecting) state.toggle(item) else state.openPreview(item) }, onLongClick = { state.toggle(item) },
+                        StatusTile(item, media, language, thumbPx, state.weight(item.uri), item.done, state.selecting, item.uri in state.selection,
+                            item.uri in state.pending,
+                            onClick = { if (state.selecting) state.toggle(item) else state.openPreview(item) },
+                            onLongClick = {
+                                // The tile that starts select mode answers under the finger.
+                                if (!state.selecting) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                state.toggle(item)
+                            },
                             onSave = { state.save(listOf(item)) })
                     }
                 }
             }
+            if (state.filteredEmpty) item(key = "filtered-empty", span = { GridItemSpan(maxLineSpan) }, contentType = "filtered-empty") {
+                FilteredEmpty(state::showAll, Modifier.animateItem())
+            }
         }
-        FastScroller(scroll, entries, lead, language)
+        if (byTime) TimePill(scroll, entries, lead, sectionCounts, language)
+        FastScroller(scroll, entries, lead, language, dock?.calculateBottomPadding() ?: 0.dp)
+    }
+}
+
+/** Decode size steps for the tiles' pictures. */
+private const val THUMB_STEP = 32
+
+/** The choices leave nothing to show: say so plainly, and one button puts every choice back. */
+@Composable
+private fun FilteredEmpty(onShowAll: () -> Unit, modifier: Modifier) {
+    Column(modifier.fillMaxWidth().padding(vertical = Space.xl), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Space.m)) {
+        Text(stringResource(R.string.statuses_filter_empty), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        OutlinedButton(onClick = onShowAll, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.statuses_show_all)) }
+    }
+}
+
+/**
+ * Once a section's header has scrolled away, a small pill over the grid's top-start corner keeps its time and count.
+ * Read from the first visible row only, so scrolling inside a section changes nothing. Decorative: TalkBack has the headers.
+ */
+@Composable
+private fun BoxScope.TimePill(grid: LazyGridState, entries: List<GridEntry>, lead: Int, counts: Map<String, Int>, language: String) {
+    val currentEntries by rememberUpdatedState(entries)
+    val currentLead by rememberUpdatedState(lead)
+    val section by remember(grid) { derivedStateOf {
+        val index = grid.firstVisibleItemIndex - currentLead
+        when (val entry = currentEntries.getOrNull(index)) {
+            is GridEntry.Status -> entry.section
+            GridEntry.SeenBefore -> (currentEntries.getOrNull(index + 1) as? GridEntry.Status)?.section
+            else -> null
+        }
+    } }
+    // Holds the last section while the pill fades out.
+    var last by remember { mutableStateOf<StatusSection?>(null) }
+    SideEffect { section?.let { last = it } }
+    val reduced = LocalReducedMotion.current
+    AnimatedVisibility(section != null, Modifier.align(Alignment.TopStart).padding(start = Space.gutter, top = Space.s)
+        .testTag("status-time-pill").clearAndSetSemantics { },
+        enter = if (reduced) EnterTransition.None else fadeIn(tween(150)),
+        exit = if (reduced) ExitTransition.None else fadeOut(tween(150))) {
+        val shown = section ?: last ?: return@AnimatedVisibility
+        val count = NezzelFormat.isolate(NezzelFormat.count(counts[shown.key] ?: shown.items.size, language))
+        val shape = CircleShape
+        Text(sectionLabel(shown.time, language) + stringResource(R.string.separator) + count,
+            Modifier.shadow(2.dp, shape).background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .94f), shape)
+                .padding(horizontal = Space.m, vertical = 6.dp),
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
     }
 }
 
@@ -390,17 +512,25 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
 private fun FilterRows(state: StatusesState, language: String) {
     val reduced = LocalReducedMotion.current
     Column(Modifier.padding(bottom = Space.xs)) {
-        if (state.showFilters || state.showHideDone) Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
+        val counts = state.counts
+        if (state.showFilters || state.showHideDone || state.showNew) Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
             horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
             if (state.showFilters) StatusFilter.entries.forEach { filter ->
                 Chip(state.filter == filter, stringResource(when (filter) {
                     StatusFilter.ALL -> R.string.statuses_filter_all
                     StatusFilter.PHOTOS -> R.string.statuses_filter_photos
                     StatusFilter.VIDEOS -> R.string.statuses_filter_videos
-                })) { state.filter = filter }
+                }), count = NezzelFormat.count(when (filter) {
+                    StatusFilter.ALL -> counts.all
+                    StatusFilter.PHOTOS -> counts.photos
+                    StatusFilter.VIDEOS -> counts.videos
+                }, language)) { state.filter = filter }
             }
-            // A toggle, not a fourth filter: set apart, and ticked while on.
-            if (state.showFilters && state.showHideDone) VerticalDivider(Modifier.height(24.dp))
+            // Toggles, not more filters: set apart, and ticked while on.
+            if (state.showFilters && (state.showHideDone || state.showNew)) VerticalDivider(Modifier.height(24.dp))
+            // New carries the tiles' new dot, so the chip explains the mark.
+            if (state.showNew) Chip(state.newOnly, stringResource(R.string.statuses_new), check = true, count = NezzelFormat.count(counts.new, language),
+                dot = true) { state.newOnly = !state.newOnly }
             if (state.showHideDone) Chip(state.hideDone, stringResource(R.string.statuses_hide_done), check = true) { state.hideDone = !state.hideDone }
         }
         AnimatedVisibility(state.showVideoFilters,
@@ -453,25 +583,6 @@ private fun LoadingGrid() {
     }
 }
 
-/** "12 new" and Select new: new means new to Nezzel since the last visit, never unseen in WhatsApp. A plain line, not a button. */
-@Composable
-private fun NewRow(count: Int, language: String, onSelectNew: (() -> Unit)?, modifier: Modifier) {
-    // 48dp tall with or without the button, so select mode (which hides it) moves nothing.
-    Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-        // The tiles' new dot, small: the same mark, so the line explains it.
-        Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
-        Text(pluralStringResource(R.plurals.statuses_new_n, count, NezzelFormat.count(count, language)), Modifier.weight(1f),
-            style = MaterialTheme.typography.titleSmall)
-        // Nudged by the button's own padding so its label lines up with the grid's end edge. In select mode it stays
-        // measured but unseen and silent, so the count wraps the same way and the row keeps its height at any text size.
-        TextButton(onClick = { onSelectNew?.invoke() }, enabled = onSelectNew != null, modifier = Modifier.offset(x = 12.dp).heightIn(min = 48.dp)
-            .then(if (onSelectNew == null) Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { } else Modifier)) {
-            Text(stringResource(R.string.statuses_select_new))
-        }
-    }
-}
-
 /** Once: Nezzel only sees what WhatsApp kept on the phone. Calm, inline, gone after Got it. */
 @Composable
 private fun CountNote(onDismiss: () -> Unit, modifier: Modifier) {
@@ -508,11 +619,10 @@ private fun sectionLabel(time: SectionTime, language: String): String = when (ti
 /** A section's time and count; in select mode, Select all / Clear for just this section. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SectionHeader(section: StatusSection, state: StatusesState, language: String, modifier: Modifier) {
+private fun SectionHeader(section: StatusSection, statuses: Int, state: StatusesState, language: String, modifier: Modifier) {
     val label = sectionLabel(section.time, language)
-    val count = pluralStringResource(R.plurals.statuses_count, section.items.size, NezzelFormat.count(section.items.size, language))
-    // Padding outside the minimum height: the select-mode button fits inside it, so headers keep their height.
-    Row(modifier.fillMaxWidth().padding(top = Space.s).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+    val count = pluralStringResource(R.plurals.statuses_count, statuses, NezzelFormat.count(statuses, language))
+    Row(modifier.fillMaxWidth().heightIn(min = HEADER_HEIGHT), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         FlowRow(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() },
             horizontalArrangement = Arrangement.spacedBy(Space.s), itemVerticalAlignment = Alignment.CenterVertically) {
@@ -522,10 +632,22 @@ private fun SectionHeader(section: StatusSection, state: StatusesState, language
         if (state.selecting && state.sectionCanSelect(section.items)) {
             val text = stringResource(if (state.sectionSelected(section.items)) R.string.statuses_clear_selection else R.string.statuses_select_all)
             val description = text + stringResource(R.string.separator) + label
+            // 48dp to touch, but laid out 8dp shorter so select mode never makes the 40dp header taller.
             TextButton(onClick = { state.toggleSection(section.items) },
-                modifier = Modifier.offset(x = 12.dp).heightIn(min = 48.dp).semantics { contentDescription = description }) { Text(text) }
+                modifier = Modifier.offset(x = 12.dp).overhang(48.dp - HEADER_HEIGHT).minimumInteractiveComponentSize()
+                    .semantics { contentDescription = description }) { Text(text) }
         }
     }
+}
+
+private val HEADER_HEIGHT = 40.dp
+
+/** Reports [extra] less height than measured (centred): the touch area reaches past the row without growing it. */
+private fun Modifier.overhang(extra: Dp) = layout { measurable, constraints ->
+    val cut = extra.roundToPx()
+    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+    val height = (placeable.height - cut).coerceAtLeast(0)
+    layout(placeable.width, height) { placeable.place(0, (height - placeable.height) / 2) }
 }
 
 /** Where the statuses new since the last visit end. */
@@ -549,7 +671,7 @@ private const val DONE_DIM = .45f
  * jumps through the list and a bubble names the section under it. Hidden from TalkBack, which scrolls the grid itself.
  */
 @Composable
-private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>, lead: Int, language: String) {
+private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>, lead: Int, language: String, bottom: Dp) {
     if (entries.size < FAST_SCROLL_MIN) return
     val scope = rememberCoroutineScope()
     var dragging by remember { mutableStateOf(false) }
@@ -573,7 +695,7 @@ private fun BoxScope.FastScroller(grid: LazyGridState, entries: List<GridEntry>,
         fastScrollFraction(grid.firstVisibleItemIndex, info.totalItemsCount, info.visibleItemsInfo.size)
     } }
     val thumbHeight = 56.dp
-    BoxWithConstraints(Modifier.align(Alignment.TopEnd).fillMaxHeight().padding(vertical = Space.s).clearAndSetSemantics { }
+    BoxWithConstraints(Modifier.align(Alignment.TopEnd).fillMaxHeight().padding(top = Space.s, bottom = Space.s + bottom).clearAndSetSemantics { }
         .graphicsLayer { this.alpha = alpha }) {
         val density = LocalDensity.current
         val track = with(density) { (maxHeight - thumbHeight).toPx() }.coerceAtLeast(1f)
@@ -633,9 +755,11 @@ private fun AppIcon(packageName: String, media: StatusMedia, size: Dp) {
 
 /** The tab's first screen with several accounts: one open section each (icon, counts, newest few statuses); space alone separates them. */
 @Composable
-private fun AccountList(state: StatusesState, access: StatusAccess.Ready, media: StatusMedia, language: String, scroll: LazyListState) {
+private fun AccountList(state: StatusesState, access: StatusAccess.Ready, media: StatusMedia, language: String, scroll: LazyListState,
+                        dock: PaddingValues?) {
     ScrollOnTabReselect { scroll.scrollToItem(0) }
-    LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = Space.l)) {
+    LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = Space.l +
+        (dock?.calculateBottomPadding() ?: 0.dp))) {
         items(state.accounts, key = { "${it.source.packageName}/${it.source.accountIndex}" }, contentType = { "account" }) { summary ->
             AccountSection(summary, access, media, language) { state.open(summary.source) }
         }
@@ -753,15 +877,25 @@ private fun SortAction(state: StatusesState) {
 /** The visible way into select mode; long press on a tile is the shortcut. Only while something can still be saved. */
 @Composable
 private fun SelectAction(state: StatusesState) {
-    if (state.canSelect) TextButton(onClick = state::enterSelect, modifier = Modifier.heightIn(min = 48.dp)) {
-        Text(stringResource(R.string.statuses_select))
+    // Under the New chip, Select picks every new status at once (Select new).
+    val selectNew = state.newOnly && state.newCount > 0
+    if (state.canSelect) TextButton(onClick = if (selectNew) state::selectNew else state::enterSelect, modifier = Modifier.heightIn(min = 48.dp)) {
+        Text(stringResource(if (selectNew) R.string.statuses_select_new else R.string.statuses_select))
     }
 }
 
 @Composable
-private fun Chip(selected: Boolean, label: String, check: Boolean = false, onClick: () -> Unit) {
-    FilterChip(selected, onClick, label = { Text(label) },
-        leadingIcon = if (check && selected) { { Icon(Icons.Default.Check, null, Modifier.size(FilterChipDefaults.IconSize)) } } else null, modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 40.dp), shape = CircleShape,
+private fun Chip(selected: Boolean, label: String, check: Boolean = false, count: String? = null, dot: Boolean = false, onClick: () -> Unit) {
+    FilterChip(selected, onClick, label = {
+        // One line at any text size: the row scrolls instead of a chip wrapping. The count is its own text, so digits
+        // never mix into the word's direction.
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, maxLines = 1, softWrap = false)
+            count?.let { Text(NezzelFormat.isolate(it), maxLines = 1, softWrap = false, color = LocalContentColor.current.copy(alpha = .72f)) }
+        }
+    },
+        leadingIcon = if (check && selected) { { Icon(Icons.Default.Check, null, Modifier.size(FilterChipDefaults.IconSize)) } }
+            else if (dot) { { Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary)) } } else null, modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 40.dp), shape = CircleShape,
         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer))
 }
@@ -772,9 +906,10 @@ private fun rememberDuration(item: StatusItem, media: StatusMedia): Long? =
 
 /** "Video, 0:15, saved": kind, duration when known, then the marks. */
 @Composable
-private fun describe(item: StatusItem, duration: Long?, saving: Boolean): String = listOfNotNull(
+private fun describe(item: StatusItem, duration: Long?, saving: Boolean, copies: Int, language: String): String = listOfNotNull(
     stringResource(if (item.isVideo) R.string.statuses_video else R.string.statuses_photo),
     duration?.let { NezzelFormat.isolate(NezzelFormat.durationMillis(it)) },
+    if (copies > 1) pluralStringResource(R.plurals.statuses_copies_n, copies, NezzelFormat.count(copies, language)) else null,
     stringResource(R.string.statuses_saved).takeIf { item.saved },
     stringResource(R.string.statuses_done).takeIf { item.done && !item.saved },
     stringResource(R.string.statuses_saving).takeIf { saving && !item.saved },
@@ -803,11 +938,11 @@ private fun rememberSavedPop(saved: Boolean): Animatable<Float, AnimationVector1
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StatusTile(item: StatusItem, media: StatusMedia, done: Boolean, selecting: Boolean, selected: Boolean, saving: Boolean,
-                       onClick: () -> Unit, onLongClick: () -> Unit, onSave: () -> Unit) {
-    val thumb = rememberCachedThumbnail(ThumbnailCache.key(item.uri, 320, item.sizeBytes, item.lastModifiedMillis)) { media.thumbnail(item, 320) }
+private fun StatusTile(item: StatusItem, media: StatusMedia, language: String, thumbPx: Int, copies: Int, done: Boolean, selecting: Boolean, selected: Boolean,
+                       saving: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, onSave: () -> Unit) {
+    val thumb = rememberCachedThumbnail(ThumbnailCache.key(item.uri, thumbPx, item.sizeBytes, item.lastModifiedMillis)) { media.thumbnail(item, thumbPx) }
     val duration = rememberDuration(item, media)
-    val description = describe(item, duration, saving)
+    val description = describe(item, duration, saving, copies, language)
     val shape = MaterialTheme.shapes.small
     val primary = MaterialTheme.colorScheme.primary
     val pickable = !item.saved && !saving
@@ -846,9 +981,16 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, done: Boolean, sele
             if (item.isNew && !selecting) Box(Modifier.align(Alignment.TopStart).padding(Space.s).size(14.dp).clip(CircleShape)
                 .background(Color.Black.copy(alpha = .5f)).padding(1.5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
             if (selecting && pickable) SelectCircle(selected, Modifier.align(Alignment.TopEnd).padding(Space.xs))
-            duration?.let {
-                TileLabel(Modifier.align(Alignment.BottomStart)) {
-                    Text(NezzelFormat.durationMillis(it), style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr))
+            // Copies above the duration, so neither reaches the Save corner on a narrow tile.
+            if (copies > 1 || duration != null) Column(Modifier.align(Alignment.BottomStart)) {
+                if (copies > 1) TileLabel(Modifier.testTag("status-copies")) {
+                    Text(stringResource(R.string.statuses_copies_badge, NezzelFormat.count(copies, language)),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, textDirection = TextDirection.Ltr), maxLines = 1)
+                }
+                duration?.let {
+                    TileLabel(Modifier) {
+                        Text(NezzelFormat.durationMillis(it), style = MaterialTheme.typography.labelSmall.copy(textDirection = TextDirection.Ltr))
+                    }
                 }
             }
             // A saved mark on the picture (an icon and a word, never a check circle, so it can't read as selected).
@@ -890,7 +1032,7 @@ private fun TileLabel(modifier: Modifier, content: @Composable RowScope.() -> Un
 @Composable
 private fun SelectCircle(selected: Boolean, modifier: Modifier) {
     val primary = MaterialTheme.colorScheme.primary
-    Surface(modifier.size(24.dp), shape = CircleShape, color = if (selected) primary else Color.Black.copy(alpha = .25f),
+    Surface(modifier.size(24.dp), shape = CircleShape, color = if (selected) primary else Color.Black.copy(alpha = .45f),
         contentColor = MaterialTheme.colorScheme.onPrimary, border = BorderStroke(2.dp, if (selected) primary else Color.White)) {
         if (selected) Icon(Icons.Default.Check, null, Modifier.padding(3.dp))
     }
