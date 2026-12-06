@@ -83,8 +83,8 @@
     <string name="not_a_post_body">يفتح الرابط الصفحة الرئيسية للموقع؛ ربما حُذف المنشور، فانسخ رابطه مجددًا</string>
     <string name="private_title">يلزم تسجيل الدخول</string>
     <string name="private_body">هذا المحتوى يتطلب تسجيل الدخول، ويحفظ Nezzel المنشورات العامة فقط</string>
-    <string name="adult_blocked_title">هذا الموقع غير مسموح في Nezzel</string>
-    <string name="adult_blocked_body">Nezzel لا يدعم المحتوى الإباحي. استغفر الله وابتعد عنه، فإن الله يحب التوابين.</string>
+    <string name="adult_blocked_title">عذرًا، Nezzel لا يحمّل من هذا الموقع</string>
+    <string name="adult_blocked_body">نستغفر الله جميعًا، ونسأله أن يعيننا على البعد عن المحتوى الإباحي</string>
     <string name="source_refused_title">الموقع يمنع الوصول</string>
     <string name="source_refused_body">حظر الموقع هذا الاتصال. حاول لاحقًا، أو بدّل بين الواي فاي وبيانات الجوال</string>
     <string name="protected_title">هذا الفيديو محمي</string>
