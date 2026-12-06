@@ -135,6 +135,10 @@ class DocumentStatusLibrary(
         return result
     }
 
+    override suspend fun savedUri(item: StatusItem): Uri? = withContext(io) {
+        marks.savedUri(DocumentsContract.getDocumentId(item.uri), item.sizeBytes, item.lastModifiedMillis)
+    }
+
     override suspend fun forget() = withContext(io) { grants.forget() }
 
     private fun treeProbes(tree: Uri): List<StatusFolders.Probe>? {
@@ -263,6 +267,9 @@ internal class StatusMarks(private val prefs: SharedPreferences) {
 
     fun isSaved(saved: Set<String>, documentId: String, size: Long?, modified: Long?) =
         savedKey(documentId, size, modified)?.let { it in saved } == true
+
+    @Synchronized fun savedUri(documentId: String, size: Long?, modified: Long?): Uri? =
+        savedKey(documentId, size, modified)?.let { savedEntries()[it] }?.let(Uri::parse)
 
     @Synchronized fun markSaved(documentId: String, size: Long?, modified: Long?, uri: Uri) {
         val key = savedKey(documentId, size, modified) ?: return

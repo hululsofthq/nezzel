@@ -47,6 +47,8 @@ interface StatusLibrary {
      * even when the cancel came late, and is marked for later loads; otherwise a cancelled caller gets the cancellation.
      */
     suspend fun saveOne(item: StatusItem): StatusSaveResult
+    /** The saved copy of an already-saved [item] (null if unknown, e.g. a legacy mark without its file). */
+    suspend fun savedUri(item: StatusItem): Uri? = null
     /** The tab showed at least one unsaved status in this visit (counts only). */
     fun readyShown() {}
     /** Releases the grant. */
@@ -67,4 +69,22 @@ fun StatusLibrary.counted(count: (String) -> Unit): StatusLibrary = object : Sta
         }
     }
     override fun readyShown() = count(UsageKeys.STATUSES_READY)
+}
+
+/** What adding statuses to a collection did. */
+data class CollectionAdd(val added: Int, val alreadyThere: Int, val failed: Int)
+
+/**
+ * Adding to a collection saves first: an unsaved status is copied by the normal save path ([StatusLibrary.saveOne]); a saved
+ * one reuses its copy. Membership is recorded only for files that exist; no extra copy is made.
+ */
+suspend fun StatusCollections.addStatuses(id: String, items: List<StatusItem>, library: StatusLibrary): CollectionAdd {
+    var added = 0; var there = 0; var failed = 0
+    for (item in items.distinctBy { it.uri }) {
+        val uri = (if (item.saved) library.savedUri(item) else null)
+            ?: (library.saveOne(item) as? StatusSaveResult.Saved)?.uri
+        if (uri == null) { failed++; continue }
+        if (add(id, listOf(CollectionEntry(item.uri.toString(), uri, item.isVideo, item.mimeType))) > 0) added++ else there++
+    }
+    return CollectionAdd(added, there, failed)
 }

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="collections_title">مجموعاتك</string>
+    <string name="collections_open">المجموعات</string>
+    <string name="collections_back">رجوع</string>
+    <string name="collections_add_title">أضف إلى مجموعة</string>
+    <string name="collections_add_note">تُحفظ الحالات أولًا، فتبقى بعد أن يحذفها واتساب</string>
+    <string name="collections_new">مجموعة جديدة</string>
+    <string name="collections_name_hint">الاسم</string>
+    <string name="collections_create_add">أنشئ وأضف</string>
+    <string name="collections_name_taken">لديك مجموعة بهذا الاسم</string>
+    <plurals name="collections_count">
+        <item quantity="zero">لا حالات</item>
+        <item quantity="one">حالة واحدة</item>
+        <item quantity="two">حالتان</item>
+        <item quantity="few">%1$s حالات</item>
+        <item quantity="many">%1$s حالة</item>
+        <item quantity="other">%1$s حالة</item>
+    </plurals>
+    <plurals name="collections_added">
+        <item quantity="zero">لم تُضَف أي حالة إلى «%2$s»</item>
+        <item quantity="one">أُضيفت حالة واحدة إلى «%2$s»</item>
+        <item quantity="two">أُضيفت حالتان إلى «%2$s»</item>
+        <item quantity="few">أُضيفت %1$s حالات إلى «%2$s»</item>
+        <item quantity="many">أُضيفت %1$s حالة إلى «%2$s»</item>
+        <item quantity="other">أُضيفت %1$s حالة إلى «%2$s»</item>
+    </plurals>
+    <string name="collections_add_failed">تعذّرت الإضافة إلى المجموعة</string>
+    <string name="collections_empty">لا مجموعات بعد. أنشئ مجموعة لتجمع فيها حالات شخص أو مناسبة</string>
+    <string name="collections_empty_detail">لا شيء هنا بعد. حدّد حالات ثم اختر «أضف إلى مجموعة»</string>
+    <string name="collections_card_description">%1$s، %2$s</string>
+    <string name="collections_rename">تغيير الاسم</string>
+    <string name="collections_rename_save">حفظ</string>
+    <string name="collections_delete">حذف</string>
+    <string name="collections_delete_confirm">هل تحذف «%1$s»؟ تبقى الملفات المحفوظة في التنزيلات</string>
+    <string name="collections_delete_yes">حذف المجموعة</string>
+    <string name="collections_cancel">إلغاء</string>
+    <string name="collections_remove">إزالة من المجموعة</string>
+</resources>
