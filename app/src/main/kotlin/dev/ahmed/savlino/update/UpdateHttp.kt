@@ -77,20 +77,35 @@ internal open class UpdateHttp(private val version: String, private val calls: C
         read(response, cap.toLong()) { bytes, count -> out.write(bytes, 0, count) }
         out.toByteArray()
     }
-    /** Our site first, then the GitHub asset once. The caller still verifies digest and signers whatever the source. */
+    /**
+     * A fresh download tries our site first, into its own file that replaces [file] only once its name and sha256 match the
+     * release; then the GitHub asset once. A partial [file] resumes on GitHub only, so site bytes never mix with it.
+     * The caller still verifies digest and signers whatever the source.
+     */
     open suspend fun download(release: Release, file: File, progress: (Long) -> Unit) {
-        try { return fetch(Release.SITE_APK, release, file, progress) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: IOException) { currentCoroutineContext().ensureActive() }
+        if (file.length() !in 1 until release.size) {
+            val site = File(file.path + ".site")
+            try {
+                site.delete()
+                fetch(Release.SITE_APK, release, site, progress)
+                if (sha256(site).equals(release.digest, ignoreCase = true) && (!file.exists() || file.delete()) && site.renameTo(file)) return
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: IOException) { if (noSpace(failure)) throw failure }
+            finally { site.delete() }
+            currentCoroutineContext().ensureActive()
+        }
         fetch(release.url, release, file, progress)
     }
+    private fun noSpace(failure: Throwable) = generateSequence(failure) { it.cause }.take(10).any {
+        it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC || it.message?.contains("ENOSPC") == true
+    }
     internal suspend fun fetch(url: String, release: Release, file: File, progress: (Long) -> Unit) {
-        val site = url == Release.SITE_APK
         val offset = file.length().takeIf { it in 1 until release.size } ?: 0L
         response(url, false, offset = offset).use { response ->
             // The site serves whatever release is newest: a different file name means a different APK, so nothing is written.
-            if (site && response.request.url.host == Release.SITE &&
-                response.header("Content-Disposition") != "attachment; filename=\"${release.name}\"") { active?.cancel(); throw IOException() }
+            if (url == Release.SITE_APK && response.header("Content-Disposition") != "attachment; filename=\"${release.name}\"") {
+                active?.cancel(); throw IOException()
+            }
             val append = response.code == 206
             if (append) {
                 val range = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)").matchEntire(response.header("Content-Range").orEmpty())
@@ -109,8 +124,6 @@ internal open class UpdateHttp(private val version: String, private val calls: C
                 out.fd.sync()
             }
         }
-        // A wrong file from the site restarts from zero on GitHub instead of failing verification.
-        if (site && !sha256(file).equals(release.digest, ignoreCase = true)) { file.delete(); throw IOException() }
     }
     private fun sha256(file: File): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")

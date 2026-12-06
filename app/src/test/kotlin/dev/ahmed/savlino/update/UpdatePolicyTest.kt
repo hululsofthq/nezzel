@@ -33,15 +33,14 @@ class UpdatePolicyTest {
         assertEquals("https://release-assets.githubusercontent.com/a",
             UpdatePolicy.redirect(Release.MANIFEST_ASSET, "https://release-assets.githubusercontent.com/a"))
     }
-    @Test fun siteApkIsAllowedOnlyAtItsExactAddressAndOnlyRedirectsOffTheSite() {
+    @Test fun siteApkIsAllowedOnlyAtItsExactAddressAndNeverRedirects() {
         assertTrue(UpdatePolicy.allowed(Release.SITE_APK))
         listOf("https://nezzel.hululsoft.mr/download", "https://nezzel.hululsoft.mr/download?src=other",
             "https://nezzel.hululsoft.mr/download?src=app-update&x=1", "https://nezzel.hululsoft.mr/download/desktop?src=app-update",
             "http://nezzel.hululsoft.mr/download?src=app-update", "https://nezzel.hululsoft.mr.evil/download?src=app-update",
             "https://nezzel.hululsoft.mr/download?src=app-update#x")
             .forEach { assertFalse(it, UpdatePolicy.allowed(it)) }
-        assertEquals("https://release-assets.githubusercontent.com/a",
-            UpdatePolicy.redirect(Release.SITE_APK, "https://release-assets.githubusercontent.com/a"))
+        assertNull(UpdatePolicy.redirect(Release.SITE_APK, "https://release-assets.githubusercontent.com/a"))
         assertNull(UpdatePolicy.redirect(Release.SITE_APK, "/update/412"))
         assertNull(UpdatePolicy.redirect(Release.SITE_APK, Release.SITE_APK))
         assertNull(UpdatePolicy.redirect(Release.SITE_APK, "https://foreign.invalid/a"))

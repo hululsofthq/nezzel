@@ -92,7 +92,7 @@ class Release(val version: String, val code: Long, val name: String, val size: L
                 val size = apk.get("size").let { if (it is Int || it is Long) (it as Number).toLong() else return null }
                 if (size <= 0 || size > (Long.MAX_VALUE - 64L * 1024 * 1024) / 2) return null
                 val url = apk.get("browser_download_url") as? String ?: return null
-                if (!UpdatePolicy.allowed(url)) return null
+                if (!UpdatePolicy.allowed(url) || java.net.URI(url).host !in UpdatePolicy.hosts) return null
                 val digest = apk.get("digest") as? String ?: return null
                 if (!Regex("sha256:[0-9a-fA-F]{64}").matches(digest)) return null
                 Release(tag.drop(1), code, name, size, url, digest.substringAfter(':'), notes(body, "en"), notes(body, "ar"), notes(body, "fr"))

@@ -32,6 +32,10 @@ not a bullet
         assertEquals(listOf("Fix video"), r.notes("fr"))
         assertEquals(r.notes("en"), parse(release("<!-- nezzel:versionCode=362 --><!-- nezzel:notes:en -->\n- **Fix** `video`\n<!-- /nezzel:notes -->"))!!.notes("ar"))
     }
+    @Test fun apiAssetUrlMustBeOnGitHubNotTheSite() {
+        val asset = release().getJSONArray("assets").getJSONObject(0)
+        assertNull(parse(release().put("assets", org.json.JSONArray().put(JSONObject(asset.toString()).put("browser_download_url", Release.SITE_APK)))))
+    }
     @Test fun apiImportantFieldOutsideManifestIsIgnored() {
         assertFalse(parse(release())!!.important)
         assertFalse(parse(release().put("important", true))!!.important)

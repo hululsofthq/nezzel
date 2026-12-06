@@ -88,7 +88,7 @@ class UpdateHttpTest {
     private val digest = java.security.MessageDigest.getInstance("SHA-256").digest("abcdef".toByteArray())
         .joinToString("") { "%02x".format(it.toInt() and 255) }
     private val named = Release("0.4.5", 99999, "nezzel-0.4.5.apk", 6, "https://github.com/asset", digest, emptyList(), emptyList())
-    /** Site answers [site] (code, Content-Disposition name or Location, body); GitHub answers 200 "abcdef". Returns (requests, file). */
+    /** Site answers (code, Content-Disposition name or Location, body); GitHub answers 200 "abcdef". Returns (requests, file). */
     private fun siteRoute(code: Int, header: String?, body: String, seed: String = "") = runBlocking {
         val file = File.createTempFile("update", ".part")
         val requests = mutableListOf<String>()
@@ -103,24 +103,21 @@ class UpdateHttpTest {
         try {
             file.writeText(seed)
             UpdateHttp("test", client).use { it.download(named, file) {} }
+            assertFalse(File(file.path + ".site").exists())
             requests to file.readText()
         } finally { file.delete(); client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll() }
     }
     private val disposition = "attachment; filename=\"nezzel-0.4.5.apk\""
-    @Test fun theApkComesFromTheSiteWhenItServesTheSameFile() =
+    private val fallback = listOf(Release.SITE_APK, "https://github.com/asset") to "abcdef"
+    @Test fun aFreshDownloadComesFromTheSiteWhenItServesTheSameFile() =
         assertEquals(listOf(Release.SITE_APK) to "abcdef", siteRoute(200, disposition, "abcdef"))
-    @Test fun aDifferentFileNameFromTheSiteWritesNothingAndFallsBackToGitHub() =
-        assertEquals(listOf(Release.SITE_APK + " bytes=3-", "https://github.com/asset bytes=3-") to "abcdef",
-            siteRoute(206, "attachment; filename=\"nezzel-0.4.6.apk\"", "def", seed = "abc"))
-    @Test fun aWrongDigestFromTheSiteRestartsFromZeroOnGitHub() =
-        assertEquals(listOf(Release.SITE_APK, "https://github.com/asset") to "abcdef", siteRoute(200, disposition, "zzzzzz"))
-    @Test fun aSiteErrorFallsBackToGitHub() =
-        assertEquals(listOf(Release.SITE_APK, "https://github.com/asset") to "abcdef", siteRoute(503, null, ""))
-    @Test fun theSiteMayRedirectToGitHubButNotElsewhere() {
-        assertEquals(listOf(Release.SITE_APK, "https://release-assets.githubusercontent.com/a") to "abcdef",
-            siteRoute(302, "https://release-assets.githubusercontent.com/a", ""))
-        assertEquals(listOf(Release.SITE_APK, "https://github.com/asset") to "abcdef", siteRoute(302, "https://foreign.invalid/a", ""))
-    }
+    @Test fun aDifferentFileNameFromTheSiteFallsBackToGitHub() =
+        assertEquals(fallback, siteRoute(200, "attachment; filename=\"nezzel-0.4.6.apk\"", "abcdef"))
+    @Test fun aWrongDigestFromTheSiteFallsBackToGitHubFromZero() = assertEquals(fallback, siteRoute(200, disposition, "zzzzzz"))
+    @Test fun aSiteErrorFallsBackToGitHub() = assertEquals(fallback, siteRoute(503, null, ""))
+    @Test fun aSiteRedirectIsNeverFollowed() = assertEquals(fallback, siteRoute(302, "https://release-assets.githubusercontent.com/a", ""))
+    @Test fun aPartialDownloadResumesOnGitHubOnlySoSiteBytesNeverMixWithIt() =
+        assertEquals(listOf("https://github.com/asset bytes=3-") to "abcdef", siteRoute(200, disposition, "abcdef", seed = "abc"))
     private fun manifestRoute(siteLocation: String?) = runBlocking {
         val requests = mutableListOf<String>()
         val client = OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
