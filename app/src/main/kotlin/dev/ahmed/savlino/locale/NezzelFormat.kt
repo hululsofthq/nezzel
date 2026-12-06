@@ -37,8 +37,16 @@ object NezzelFormat {
     fun count(value: Int, language: String): String = number(value.toDouble(), language, 0)
     /** "Oct 12" / "12 أكتوبر", with Latin digits in every language. */
     fun shortDate(epochMillis: Long, language: String): String =
-        android.icu.text.DateFormat.getInstanceForSkeleton("MMMd", android.icu.util.ULocale.forLanguageTag(numericTag(language)))
-            .format(java.util.Date(epochMillis))
+        shortDates.getOrPut("$language/${android.icu.util.TimeZone.getDefault().id}") {
+            android.icu.text.DateFormat.getInstanceForSkeleton("MMMd", android.icu.util.ULocale.forLanguageTag(numericTag(language)))
+        }.let { format -> synchronized(format) { format.format(java.util.Date(epochMillis)) } }
+    // ICU formatters are costly to build and section labels ask for them per header per frame. Keyed by time zone too:
+    // a formatter keeps the zone it was built in.
+    private val shortDates = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateFormat>()
+    private val intervals = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateIntervalFormat>()
+    private fun interval(skeleton: String, language: String) = intervals.getOrPut("$skeleton/$language/${android.icu.util.TimeZone.getDefault().id}") {
+        android.icu.text.DateIntervalFormat.getInstance(skeleton, android.icu.util.ULocale.forLanguageTag(numericTag(language)))
+    }
     fun shortDateTime(epochMillis: Long, language: String): String =
         java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM, java.time.format.FormatStyle.SHORT)
             .withLocale(Locale.forLanguageTag(numericTag(language)))
@@ -61,8 +69,11 @@ object NezzelFormat {
 
     /** A time range within one day, "2:00 – 3:00 PM" / "14:00 – 15:00", in the phone's time zone. Latin digits. */
     fun timeRange(startMillis: Long, endMillis: Long, language: String): String =
-        android.icu.text.DateIntervalFormat.getInstance("jmm", android.icu.util.ULocale.forLanguageTag(numericTag(language)))
-            .format(android.icu.util.DateInterval(startMillis, endMillis))
+        interval("jmm", language).let { format -> synchronized(format) { format.format(android.icu.util.DateInterval(startMillis, endMillis)) } }
+
+    /** Whole hours in the locale's own clock, "6 – 9 PM" or "18 – 21": ICU skeleton "j", so no ":00". */
+    fun hourRange(startMillis: Long, endMillis: Long, language: String): String =
+        interval("j", language).let { format -> synchronized(format) { format.format(android.icu.util.DateInterval(startMillis, endMillis)) } }
 
     fun firstStrong(value: String): String = "\u2068$value\u2069"
 }

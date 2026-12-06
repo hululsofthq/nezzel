@@ -23,9 +23,18 @@ class AppPreferences(context: Context) {
     /** Per-install: persist before opening Android's battery exemption dialog, including when it is declined. */
     /** Statuses tab: newest status time an earlier visit showed (local only), and whether the count note was read. */
     val statusVisits: dev.ahmed.savlino.statuses.ui.StatusVisits = object : dev.ahmed.savlino.statuses.ui.StatusVisits {
-        override var seenUpTo: Long?
-            get() = prefs.getLong("statuses_seen_up_to", Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE }
-            set(value) { prefs.edit().apply { if (value == null) remove("statuses_seen_up_to") else putLong("statuses_seen_up_to", value) }.apply() }
+        // The old single mark is every account's starting point until that account has its own.
+        override fun seenUpTo(source: dev.ahmed.savlino.statuses.StatusSource): Long? {
+            val own = "statuses_seen_${source.packageName}_${source.accountIndex}"
+            return when {
+                prefs.contains(own) -> prefs.getLong(own, 0L)
+                prefs.contains("statuses_seen_up_to") -> prefs.getLong("statuses_seen_up_to", 0L)
+                else -> null
+            }
+        }
+        override fun markSeen(source: dev.ahmed.savlino.statuses.StatusSource, time: Long) {
+            prefs.edit().putLong("statuses_seen_${source.packageName}_${source.accountIndex}", time).apply()
+        }
         override var noteDismissed: Boolean
             get() = prefs.getBoolean("statuses_count_note_read", false)
             set(value) { prefs.edit().putBoolean("statuses_count_note_read", value).apply() }

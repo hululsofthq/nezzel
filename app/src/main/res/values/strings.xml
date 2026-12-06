@@ -485,7 +485,7 @@
     <string name="statuses_more_n" translatable="false">+%1$s</string>
     <string name="statuses_photo">Photo</string>
     <string name="statuses_video">Video</string>
-    <string name="statuses_save_failed">Couldn’t save. Try again.</string>
+    <string name="statuses_save_failed">Couldn’t save</string>
     <string name="statuses_select">Select</string>
     <plurals name="statuses_save_n">
         <item quantity="one">Save %1$s</item>

@@ -8,6 +8,7 @@ import dev.ahmed.savlino.statuses.FakeStatusLibrary.Companion.mixed
 import dev.ahmed.savlino.statuses.FakeStatusLibrary.Companion.ready
 import dev.ahmed.savlino.statuses.StatusAccess
 import dev.ahmed.savlino.statuses.StatusGrantResult
+import dev.ahmed.savlino.statuses.StatusItem
 import dev.ahmed.savlino.statuses.StatusSaveResult
 import dev.ahmed.savlino.statuses.counted
 import dev.ahmed.savlino.usage.UsageKeys
@@ -374,25 +375,79 @@ class StatusesStateTest {
             at(4, "2026-12-06T13:59:59Z"), at(5, "2026-12-06T00:00:00Z"), at(6, "2026-12-05T23:59:59Z"),
             at(7, "2026-12-04T10:00:00Z"), item(8, false).copy(lastModifiedMillis = null))
         val sections = statusSections(items, now, zone)
-        assertEquals(listOf(SectionTime.TodayHour(23), SectionTime.TodayHour(14), SectionTime.TodayHour(13), SectionTime.TodayHour(0),
+        // 14:00 and 13:00 are neighbours with few statuses: one block; 23:00 and 0:00 are too far from them.
+        assertEquals(listOf(SectionTime.TodayHours(23, 24), SectionTime.TodayHours(13, 15), SectionTime.TodayHours(0, 1),
             SectionTime.Day(java.time.LocalDate.of(2026, 12, 5), yesterday = true),
             SectionTime.Day(java.time.LocalDate.of(2026, 12, 4), yesterday = false), SectionTime.Unknown), sections.map { it.time })
-        assertEquals(listOf(1, 2, 1, 1, 1, 1, 1), sections.map { it.items.size })
+        assertEquals(listOf(1, 3, 1, 1, 1, 1), sections.map { it.items.size })
         assertEquals("every status lands in exactly one section", items, sections.flatMap { it.items })
 
         // The same instants seen from UTC+1 move across midnight: 23:59:59 yesterday becomes 00:59:59 today.
         val paris = statusSections(items, now, java.time.ZoneId.of("Europe/Paris"))
-        assertEquals(SectionTime.TodayHour(0), paris.first { it.items.any { item -> item.uri == items[5].uri } }.time)
-        assertEquals(SectionTime.TodayHour(1), paris.first { it.items.any { item -> item.uri == items[4].uri } }.time)
+        assertEquals(SectionTime.TodayHours(0, 2), paris.first { it.items.any { item -> item.uri == items[5].uri } }.time)
+        assertEquals(SectionTime.TodayHours(0, 2), paris.first { it.items.any { item -> item.uri == items[4].uri } }.time)
+    }
+
+    @Test fun todaysHoursMergeIntoBlocksUntilNineStatusesOrThreeHours() {
+        val zone = java.time.ZoneId.of("UTC")
+        val now = java.time.Instant.parse("2026-12-06T23:30:00Z").toEpochMilli()
+        var n = 0
+        fun hour(h: Int, count: Int) = List(count) { at(++n, "2026-12-06T%02d:%02d:00Z".format(h, 59 - it % 60)) }
+        fun shape(items: List<StatusItem>) = statusSections(items, now, zone).map { it.time to it.items.size }
+        fun hours(from: Int, until: Int) = SectionTime.TodayHours(from, until)
+        assertEquals("quiet hours: three to a block", listOf(hours(19, 22) to 6, hours(16, 19) to 6),
+            shape(hour(21, 2) + hour(20, 2) + hour(19, 2) + hour(18, 2) + hour(17, 2) + hour(16, 2)))
+        assertEquals("a block closes once it holds nine", listOf(hours(20, 22) to 10, hours(19, 20) to 3),
+            shape(hour(21, 5) + hour(20, 5) + hour(19, 3)))
+        assertEquals("an empty hour still counts toward the span", listOf(hours(20, 22) to 2, hours(17, 18) to 1),
+            shape(hour(21, 1) + hour(20, 1) + hour(17, 1)))
+        assertEquals("a busy hour stands alone", listOf(hours(21, 22) to 1, hours(20, 21) to 31, hours(18, 20) to 2),
+            shape(hour(21, 1) + hour(20, 31) + hour(19, 1) + hour(18, 1)))
+        val older = listOf(at(90, "2026-12-05T10:00:00Z"), at(91, "2026-12-04T10:00:00Z"))
+        assertEquals("older days stay one section each", listOf(hours(21, 22) to 1,
+            SectionTime.Day(java.time.LocalDate.of(2026, 12, 5), yesterday = true) to 1,
+            SectionTime.Day(java.time.LocalDate.of(2026, 12, 4), yesterday = false) to 1), shape(hour(21, 1) + older))
+    }
+
+    @Test fun hoursOutOfOrderNeverMakeAnInvertedBlock() {
+        val zone = java.time.ZoneId.of("UTC")
+        val now = java.time.Instant.parse("2026-12-06T20:00:00Z").toEpochMilli()
+        val sections = statusSections(listOf(at(1, "2026-12-06T15:10:00Z"), at(2, "2026-12-06T17:10:00Z")), now, zone)
+        assertTrue(sections.map { it.time }.filterIsInstance<SectionTime.TodayHours>().all { it.from < it.until })
+    }
+
+    @Test fun nextUnsavedWrapsAndSkipsSavedAndPending() {
+        val items = listOf(item(1, false, saved = true), item(2, false), item(3, false, saved = true), item(4, false))
+        assertEquals(items[1], nextUnsaved(items, items[0].uri, emptySet()))
+        assertEquals(items[3], nextUnsaved(items, items[0].uri, setOf(items[1].uri)))
+        assertEquals("wraps past the end", items[1], nextUnsaved(items, items[3].uri, emptySet()))
+        assertNull(nextUnsaved(items, items[0].uri, setOf(items[1].uri, items[3].uri)))
+    }
+
+    @Test fun fastScrollerThumbAndDragShareOneMapping() {
+        val total = 400; val visible = 12
+        for (first in listOf(0, 1, 97, 200, 387)) {
+            val fraction = fastScrollFraction(first, total, visible)
+            assertEquals("a thumb at row $first drags back to row $first", first.coerceAtMost(total - visible),
+                fastScrollIndex(fraction, total, visible))
+        }
+        assertEquals(0, fastScrollIndex(0f, total, visible))
+        assertEquals("the bottom of the track is the last row, whatever headers do to the visible count", total - 1, fastScrollIndex(1f, total, visible))
+        assertEquals(0, fastScrollIndex(.5f, 10, 12))
+        assertEquals(0f, fastScrollFraction(3, 10, 12))
+        val sections = statusSections(listOf(at(1, "2026-12-06T15:10:00Z"), at(2, "2026-12-05T15:00:00Z")),
+            java.time.Instant.parse("2026-12-06T15:30:00Z").toEpochMilli(), java.time.ZoneId.of("UTC"))
+        val entries = gridEntries(sections, java.time.Instant.parse("2026-12-05T15:00:00Z").toEpochMilli())
+        assertEquals("the line takes the section under it", sections[1], entrySection(entries, entries.indexOf(GridEntry.SeenBefore)))
     }
 
     @Test fun seenLineSitsWhereTheNewOnesEnd() {
         val zone = java.time.ZoneId.of("UTC")
         val now = java.time.Instant.parse("2026-12-06T15:30:00Z").toEpochMilli()
-        val items = listOf(at(1, "2026-12-06T15:10:00Z"), at(2, "2026-12-06T15:00:00Z"), at(3, "2026-12-06T14:30:00Z"),
-            at(4, "2026-12-06T14:10:00Z"))
+        val items = listOf(at(1, "2026-12-06T15:10:00Z"), at(2, "2026-12-06T15:00:00Z"), at(3, "2026-12-06T11:30:00Z"),
+            at(4, "2026-12-06T11:10:00Z"))
         val sections = statusSections(items, now, zone)
-        val mark = java.time.Instant.parse("2026-12-06T14:30:00Z").toEpochMilli()
+        val mark = java.time.Instant.parse("2026-12-06T11:30:00Z").toEpochMilli()
         fun shape(entries: List<GridEntry>) = entries.map { when (it) { is GridEntry.Header -> "H"; GridEntry.SeenBefore -> "|"; is GridEntry.Status -> "s" } }
         assertEquals("a section that starts at the line gets it above its header", listOf("H", "s", "s", "|", "H", "s", "s"), shape(gridEntries(sections, mark)))
         assertEquals(listOf("H", "s", "|", "s", "H", "s", "s"), shape(gridEntries(sections, java.time.Instant.parse("2026-12-06T15:05:00Z").toEpochMilli())))
@@ -407,9 +462,10 @@ class StatusesStateTest {
         val state = StatusesState(library, this, visits = visits)
         state.setActive(true); state.refresh(); advanceUntilIdle()
         assertEquals("a first visit marks nothing new", 0, state.newCount)
-        assertEquals(item(2, false).lastModifiedMillis, visits.seenUpTo)
+        assertNull("the mark moves only when the visit ends", visits.seen[MAIN])
 
         state.setActive(false)
+        assertEquals(item(2, false).lastModifiedMillis, visits.seen[MAIN])
         library.access = ready(listOf(item(0, true), item(1, false), item(2, false), item(3, true)))
         state.setActive(true); state.refresh(); advanceUntilIdle()
         assertEquals(2, state.newCount)
@@ -417,17 +473,57 @@ class StatusesStateTest {
         state.refresh(); advanceUntilIdle()
         assertEquals("a rescan in the same visit keeps them new", 2, state.newCount)
 
-        state.markAllSeen()
-        assertEquals(0, state.newCount)
+        state.selectNew()
+        assertTrue(state.selecting)
+        assertEquals("Select new picks the new ones that still need saving", setOf(item(0, true).uri, item(1, false).uri), state.selection)
+        state.exitSelect()
         state.setActive(false); state.setActive(true)
-        assertEquals("and the next visit too", 0, state.newCount)
+        assertEquals("the next visit clears them", 0, state.newCount)
     }
 
     @Test fun aRescanWhileTheTabIsHiddenMarksNothingSeen() = runTest {
-        val visits = MemoryStatusVisits().apply { seenUpTo = item(3, false).lastModifiedMillis }
-        val state = StatusesState(FakeStatusLibrary(ready(listOf(item(1, false), item(3, false)))), this, visits = visits)
+        val visits = MemoryStatusVisits().apply { seen[MAIN] = item(3, false).lastModifiedMillis!! }
+        val state = StatusesState(FakeStatusLibrary(ready(listOf(item(1, false), item(5, false)))), this, visits = visits)
         state.refresh(); advanceUntilIdle()
-        assertEquals(item(3, false).lastModifiedMillis, visits.seenUpTo)
+        assertEquals(item(3, false).lastModifiedMillis, visits.seen[MAIN])
+    }
+
+    @Test fun onlyTheAccountOnScreenCountsAsSeen() = runTest {
+        val visits = MemoryStatusVisits()
+        val library = FakeStatusLibrary(ready(mixed(MAIN) + mixed(SECOND, offset = 10)))
+        val state = StatusesState(library, this, visits = visits)
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        state.setActive(false)
+        assertTrue("the account list shows no statuses, so nothing is seen", visits.seen.isEmpty())
+
+        state.setActive(true)
+        state.open(SECOND)
+        state.setActive(false)
+        assertEquals(setOf(SECOND), visits.seen.keys)
+        assertNull(visits.seenUpTo(MAIN))
+    }
+
+    @Test fun selectNewMatchesTheNewCountUnderAFilter() = runTest {
+        val visits = MemoryStatusVisits().apply { seen[MAIN] = 0L }
+        val state = StatusesState(FakeStatusLibrary(ready()), this, visits = visits)
+        state.setActive(true); state.refresh(); advanceUntilIdle()
+        state.filter = StatusFilter.PHOTOS
+        assertTrue(state.newCount > 0)
+        state.selectNew()
+        assertEquals(state.newCount, state.selection.size)
+        state.filter = StatusFilter.VIDEOS
+        state.exitSelect(); state.selectNew()
+        assertEquals(state.newCount, state.selection.size)
+    }
+
+    @Test fun refreshLeavesSelectModeWhenThereIsNothingToSelect() = runTest {
+        val library = FakeStatusLibrary(ready())
+        val state = loaded(library)
+        state.enterSelect(); state.toggle(state.visible.first { !it.saved })
+        library.access = ready(emptyList())
+        state.refresh(); advanceUntilIdle()
+        assertFalse(state.selecting)
+        assertTrue(state.selection.isEmpty())
     }
 
     @Test fun countNoteShowsUntilRead() = runTest {
