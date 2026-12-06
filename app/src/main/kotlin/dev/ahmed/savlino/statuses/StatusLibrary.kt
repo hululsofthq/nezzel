@@ -12,7 +12,9 @@ data class StatusSource(val packageName: String, val accountIndex: Int)
 
 /** A status file as listed through the folder grant. Unknown size/time stay null, never guessed. */
 data class StatusItem(val uri: Uri, val source: StatusSource, val isVideo: Boolean, val mimeType: String,
-    val sizeBytes: Long?, val lastModifiedMillis: Long?, val saved: Boolean, val isNew: Boolean)
+    val sizeBytes: Long?, val lastModifiedMillis: Long?, val saved: Boolean, val isNew: Boolean,
+    /** A private copy kept by [StatusArchive]; its uri is a file in app storage. */
+    val archived: Boolean = false)
 
 sealed interface StatusAccess {
     /** No WhatsApp-family app is installed. */

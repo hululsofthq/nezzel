@@ -16,6 +16,9 @@ fun ThemePref.isDark(systemDark: Boolean): Boolean = when (this) {
     ThemePref.Dark -> true
 }
 
+val ARCHIVE_DAYS = listOf(1, 3, 7)
+val ARCHIVE_CAPS_MB = listOf(500, 1024, 2048)
+
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("nezzel", Context.MODE_PRIVATE)
     val onboardingSeen: Boolean get() = prefs.getBoolean("onboarding_seen", false)
@@ -117,6 +120,16 @@ class AppPreferences(context: Context) {
     var helpImprove: Boolean
         get() = prefs.getBoolean("help_improve", true)
         set(value) { prefs.edit().putBoolean("help_improve", value).commit() }
+    /** Statuses archive: opt-in, never switched on by an update or a restore. */
+    var statusArchive: Boolean
+        get() = prefs.getBoolean("status_archive", false)
+        set(value) { prefs.edit().putBoolean("status_archive", value).commit() }
+    var statusArchiveDays: Int
+        get() = prefs.getInt("status_archive_days", 3).takeIf { it in ARCHIVE_DAYS } ?: 3
+        set(value) { prefs.edit().putInt("status_archive_days", value).commit() }
+    var statusArchiveCapMb: Int
+        get() = prefs.getInt("status_archive_cap_mb", 500).takeIf { it in ARCHIVE_CAPS_MB } ?: 500
+        set(value) { prefs.edit().putInt("status_archive_cap_mb", value).commit() }
     var automaticOptions: Boolean
         get() = prefs.getBoolean("automatic_options", true)
         set(value) { prefs.edit().putBoolean("automatic_options", value).apply() }

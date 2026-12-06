@@ -58,6 +58,28 @@ open class NezzelApplication : Application(), Configuration.Provider {
         dev.ahmed.savlino.diagnostics.SentryReports.apply(this, on && dev.ahmed.savlino.update.UpdatePolicy.enabled(packageName))
         appUpdates.reschedule()
     }
+    /** Opt-in private copy of statuses (app storage only); off until the person turns it on in Settings. */
+    val statusArchive by lazy {
+        dev.ahmed.savlino.statuses.StatusArchive(java.io.File(filesDir, "status-archive"), { contentResolver.openInputStream(it) }, {
+            dev.ahmed.savlino.statuses.ArchiveSettings(preferences.statusArchive, preferences.statusArchiveDays,
+                preferences.statusArchiveCapMb * 1024L * 1024L)
+        })
+    }
+    /** On starts the daily trim; off stops it, and [deleteArchive] also removes the copies. Never starts copying by itself. */
+    fun chooseStatusArchive(on: Boolean, deleteArchive: Boolean = true) {
+        preferences.statusArchive = on
+        scheduleArchiveTrim()
+        if (!on && deleteArchive) scope.launch { statusArchive.clear() }
+    }
+    /** A smaller window or cap applies at once, not at the next daily run. */
+    fun statusArchiveChanged() { scope.launch { statusArchive.trim() } }
+    private fun scheduleArchiveTrim() {
+        val work = androidx.work.WorkManager.getInstance(this)
+        if (!preferences.statusArchive) { work.cancelUniqueWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK); return }
+        work.enqueueUniquePeriodicWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK, androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+            androidx.work.PeriodicWorkRequestBuilder<dev.ahmed.savlino.statuses.StatusArchiveTrimWorker>(1, java.util.concurrent.TimeUnit.DAYS)
+                .setConstraints(androidx.work.Constraints.Builder().setRequiresBatteryNotLow(true).build()).build())
+    }
     val widgets by lazy { dev.ahmed.savlino.shortcuts.WidgetUpdater(this, downloads.progress, playlistBatches, artwork = { downloads.artwork.load(it) }) }
     /** One-shot image Save: no journal or worker; leftovers of a killed Save are swept at start. */
     open val media by lazy { dev.ahmed.savlino.media.MediaServices(this, { downloads.engine }, scope, usage) }
@@ -116,6 +138,7 @@ open class NezzelApplication : Application(), Configuration.Provider {
             catch (_: Exception) { /* Inspection owns the localized failure/retry; no raw diagnostics. */ }
         }
         scope.launch { media.saver.sweep() }
+        if (preferences.statusArchive) scope.launch { scheduleArchiveTrim() }
     }
     private fun batchConnectivity() = Connectivity.get(this).state.map { it.validated }.distinctUntilChanged()
 

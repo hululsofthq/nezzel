@@ -1,0 +1,191 @@
+package dev.ahmed.savlino.statuses
+
+import android.net.Uri
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+/** What the person chose; read fresh on every call so a Settings change applies at once. */
+data class ArchiveSettings(val enabled: Boolean, val days: Int, val capBytes: Long)
+
+/** The archive's current size and count, for Settings. */
+data class ArchiveUsage(val bytes: Long, val files: Int)
+
+/**
+ * Opt-in private copies of statuses, kept in app storage (never Gallery/MediaStore) so a status outlives WhatsApp deleting it.
+ *
+ * Layout: `root/<package>/<account>/<mtime>-<size>-<hash of file name>.<ext>`. That name is the dedupe key (account + name + size +
+ * lastModified); a copy is written to `.tmp` and renamed, and leftovers `.tmp` are swept. A file's own lastModified is its status
+ * time (copy time when the status time is unknown), and it drives both age and "oldest first".
+ *
+ * The tab merges later: `list()` returns [StatusItem]s with `archived = true` (uri = app-private file, source = package + account);
+ * call `gone(liveItems)` for the archived items whose live twin has disappeared; `isArchived(item)` tells a live item has a copy.
+ * Never logs names, uris or counts; no function throws except cancellation.
+ */
+class StatusArchive(
+    private val root: File,
+    private val open: (Uri) -> InputStream?,
+    private val settings: () -> ArchiveSettings,
+    private val deviceFreeBytes: () -> Long = { runCatching { android.os.StatFs(root.apply { mkdirs() }.absolutePath).availableBytes }.getOrDefault(0L) },
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val lock = Any()
+
+    /** Copies items not yet archived. Skips everything when off, on low device space, or for items already past the keep window. Returns files added. */
+    suspend fun copy(items: List<StatusItem>): Int {
+        val config = settings()
+        if (!config.enabled) return 0
+        var added = 0
+        try {
+            val cutoff = cutoff(config)
+            for (item in items) {
+                currentCoroutineContext().ensureActive()
+                if (item.archived) continue
+                if (item.lastModifiedMillis != null && item.lastModifiedMillis < cutoff) continue
+                if (deviceFreeBytes() < MIN_FREE_BYTES) break
+                val target = fileFor(item)
+                if (target.exists()) continue
+                if (copyOne(item, target, config)) added++
+            }
+            trim()
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { }
+        return added
+    }
+
+    /** Deletes files older than the keep window, then the oldest until the cap holds. Runs even when the archive is off (cleanup of what is left). */
+    fun trim() {
+        try {
+            val config = settings()
+            synchronized(lock) {
+                sweepTemp()
+                val cutoff = cutoff(config)
+                var files = files().sortedWith(compareBy({ it.lastModified() }, { it.name }))
+                files.filter { it.lastModified() < cutoff }.forEach { it.delete() }
+                files = files.filter { it.exists() }
+                var total = files.sumOf { it.length() }
+                for (file in files) {
+                    if (total <= config.capBytes) break
+                    val size = file.length()
+                    if (file.delete()) total -= size
+                }
+                pruneEmptyDirs()
+            }
+        } catch (_: Exception) { }
+    }
+
+    /** Exact bytes on disk used by the archive. */
+    fun usedBytes(): Long = usage().bytes
+
+    fun usage(): ArchiveUsage = runCatching { synchronized(lock) { files().let { ArchiveUsage(it.sumOf(File::length), it.size) } } }
+        .getOrDefault(ArchiveUsage(0, 0))
+
+    /** Deletes everything archived. */
+    fun clear() {
+        runCatching { synchronized(lock) { root.deleteRecursively() } }
+    }
+
+    /** Archived items, newest first. */
+    fun list(): List<StatusItem> = runCatching {
+        synchronized(lock) {
+            files().mapNotNull { file ->
+                val account = file.parentFile ?: return@mapNotNull null
+                val pkg = account.parentFile?.name ?: return@mapNotNull null
+                val index = account.name.toIntOrNull() ?: return@mapNotNull null
+                val video = file.extension.lowercase() in VIDEO_EXTENSIONS
+                StatusItem(Uri.fromFile(file), StatusSource(pkg, index), video, mimeFor(file.extension.lowercase()),
+                    file.length(), file.lastModified(), saved = false, isNew = false, archived = true)
+            }.sortedByDescending { it.lastModifiedMillis }
+        }
+    }.getOrDefault(emptyList())
+
+    /** What the tab appends under the live items: archived items whose live twin is gone (WhatsApp deleted it), newest first. */
+    fun gone(live: List<StatusItem>): List<StatusItem> {
+        val twins = runCatching { live.mapTo(hashSetOf()) { fileFor(it).toURI() } }.getOrDefault(hashSetOf())
+        return list().filter { File(it.uri.path.orEmpty()).toURI() !in twins }
+    }
+
+    /** True when this live item already has an archived copy: the tab drops that archived twin and shows only archived items that are no longer live. */
+    fun isArchived(live: StatusItem): Boolean = runCatching { fileFor(live).exists() }.getOrDefault(false)
+
+    private fun copyOne(item: StatusItem, target: File, config: ArchiveSettings): Boolean {
+        val dir = target.parentFile ?: return false
+        val temp = File(dir, target.name + TEMP)
+        try {
+            val limit = config.capBytes
+            if ((item.sizeBytes ?: 0L) > limit) return false
+            dir.mkdirs()
+            var written = 0L
+            val input = open(item.uri) ?: return false
+            input.use { source ->
+                temp.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = source.read(buffer)
+                        if (n < 0) break
+                        written += n
+                        // A provider that lies about the size cannot push one file past the cap.
+                        if (written > limit) { temp.delete(); return false }
+                        out.write(buffer, 0, n)
+                    }
+                }
+            }
+            if (written == 0L || (item.sizeBytes != null && item.sizeBytes != written)) { temp.delete(); return false }
+            temp.setLastModified(item.lastModifiedMillis ?: now())
+            if (!temp.renameTo(target)) { temp.delete(); return false }
+            return true
+        } catch (cancelled: CancellationException) { temp.delete(); throw cancelled }
+        catch (_: Exception) { temp.delete(); return false }
+    }
+
+    private fun cutoff(config: ArchiveSettings) = now() - config.days * DAY_MILLIS
+
+    private fun fileFor(item: StatusItem): File {
+        val name = nameOf(item)
+        return File(File(File(root, safe(item.source.packageName)), item.source.accountIndex.toString()), name)
+    }
+
+    private fun nameOf(item: StatusItem): String {
+        val extension = extensionOf(item)
+        return "${item.lastModifiedMillis ?: 0}-${item.sizeBytes ?: 0}-${hash(item.uri)}.$extension"
+    }
+
+    private fun files(): List<File> = root.walkTopDown().filter { it.isFile && !it.name.endsWith(TEMP) }.toList()
+
+    private fun sweepTemp() { root.walkTopDown().filter { it.isFile && it.name.endsWith(TEMP) }.forEach { it.delete() } }
+
+    private fun pruneEmptyDirs() {
+        root.walkBottomUp().filter { it.isDirectory && it != root && it.list().isNullOrEmpty() }.forEach { it.delete() }
+    }
+
+    companion object {
+        const val MIN_FREE_BYTES = 500L * 1024 * 1024
+        const val DAY_MILLIS = 24L * 60 * 60 * 1000
+        private const val TEMP = ".tmp"
+        private val VIDEO_EXTENSIONS = setOf("mp4", "3gp", "mkv", "webm")
+
+        internal fun safe(name: String) = name.filter { it.isLetterOrDigit() || it == '.' || it == '_' }.ifEmpty { "app" }
+
+        private fun hash(uri: Uri): String {
+            // The key is the status's file name; the uri's last segment carries it for document and file uris alike.
+            val name = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':') ?: uri.toString()
+            return MessageDigest.getInstance("SHA-256").digest(name.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+        }
+
+        private fun extensionOf(item: StatusItem): String {
+            val fromName = item.uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+            return fromName.takeIf { it.length in 2..4 && it.all(Char::isLetterOrDigit) } ?: if (item.isVideo) "mp4" else "jpg"
+        }
+
+        private fun mimeFor(extension: String) = when (extension) {
+            "mp4", "3gp", "mkv", "webm" -> "video/$extension".replace("video/3gp", "video/3gpp").replace("video/mkv", "video/x-matroska")
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            else -> "image/jpeg"
+        }
+    }
+}

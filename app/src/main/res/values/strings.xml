@@ -683,4 +683,21 @@
     <string name="preview_tap">Play preview</string>
     <string name="preview_fullscreen">Full screen</string>
     <string name="preview_fullscreen_exit">Exit full screen</string>
+    <string name="archive_heading">Statuses archive</string>
+    <string name="archive_switch">Keep statuses in Nezzel</string>
+    <string name="archive_help">A private copy stays in the app after WhatsApp deletes the status</string>
+    <string name="archive_days_title">Keep for</string>
+    <string name="archive_days_1">1 day</string>
+    <string name="archive_days_3">3 days</string>
+    <string name="archive_days_7">7 days</string>
+    <string name="archive_cap_title">Space limit</string>
+    <string name="archive_cap_help">When it is full, the oldest go first</string>
+    <string name="archive_used_title">Space used</string>
+    <string name="archive_used">Uses %1$s</string>
+    <string name="archive_empty">Nothing kept yet</string>
+    <string name="archive_clear">Clear archive</string>
+    <string name="archive_clear_ask">Delete all the kept statuses?</string>
+    <string name="archive_delete">Delete</string>
+    <string name="archive_off_ask">Delete the kept statuses too?</string>
+    <string name="archive_off_keep">Keep them</string>
 </resources>

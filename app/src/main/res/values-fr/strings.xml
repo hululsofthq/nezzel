@@ -699,4 +699,21 @@
     <string name="preview_tap">Lire l’aperçu</string>
     <string name="preview_fullscreen">Plein écran</string>
     <string name="preview_fullscreen_exit">Quitter le plein écran</string>
+    <string name="archive_heading">Archive des statuts</string>
+    <string name="archive_switch">Garder les statuts dans Nezzel</string>
+    <string name="archive_help">Une copie privée reste dans l’app après la suppression du statut par WhatsApp</string>
+    <string name="archive_days_title">Durée de conservation</string>
+    <string name="archive_days_1">1 jour</string>
+    <string name="archive_days_3">3 jours</string>
+    <string name="archive_days_7">7 jours</string>
+    <string name="archive_cap_title">Espace maximum</string>
+    <string name="archive_cap_help">Quand c’est plein, les plus anciens partent d’abord</string>
+    <string name="archive_used_title">Espace utilisé</string>
+    <string name="archive_used">Utilise %1$s</string>
+    <string name="archive_empty">Rien de gardé pour l’instant</string>
+    <string name="archive_clear">Vider l’archive</string>
+    <string name="archive_clear_ask">Supprimer tous les statuts gardés ?</string>
+    <string name="archive_delete">Supprimer</string>
+    <string name="archive_off_ask">Supprimer aussi les statuts gardés ?</string>
+    <string name="archive_off_keep">Les garder</string>
 </resources>
