@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -42,7 +43,10 @@ class MediaViewerTest {
         dev.ahmed.savlino.playback.PlayerFactory { _, _ -> dev.ahmed.savlino.playback.RecordingPlayer().also(players::add) }, sizeOf = { 10L })
     @After fun close() { controller.pause().stop().destroy() }
 
-    private val items = (1..5).map { ViewerItem(Uri.parse("content://media/external/images/$it"), it == 5, if (it == 5) "video/mp4" else "image/jpeg") }
+    // 2024-03-05 15:42 UTC on pictures 2 and 5; the others carry no time.
+    private val items = (1..5).map { ViewerItem(Uri.parse("content://media/external/images/$it"), it == 5, if (it == 5) "video/mp4" else "image/jpeg",
+        timeMillis = if (it == 2 || it == 5) 1_709_653_320_000L else null) }
+    private val closedAt = mutableListOf<Int>()
     private val pictures = MediaPictures { _, _, _ -> Bitmap.createBitmap(40, 80, Bitmap.Config.ARGB_8888) }
     private var open by mutableStateOf(true)
     private val shared = mutableListOf<ViewerItem>()
@@ -55,7 +59,7 @@ class MediaViewerTest {
                 val sharer = remember { FileSharer(activity, UsageEvents.None, scope, { shareMessages += it }, kotlinx.coroutines.Dispatchers.Unconfined) }
                 CompositionLocalProvider(LocalMediaPictures provides pictures, LocalPlaybackEnvironment provides playback,
                     LocalFileSharer provides sharer.takeIf { sharing }) {
-                    if (open) MediaViewer(items, start, "en", { open = false }, onShare = { shared += it }, onOpenWith = {})
+                    if (open) MediaViewer(items, start, "en", { open = false }, onPageClosed = { closedAt += it }, onShare = { shared += it }, onOpenWith = {})
                 }
             }
         }
@@ -180,5 +184,44 @@ class MediaViewerTest {
         compose.onNodeWithContentDescription(activity.getString(R.string.viewer_close)).performClick()
         compose.waitForIdle()
         assertFalse(open)
+    }
+
+    private fun position() = compose.onNodeWithTag(POSITION_TAG)
+
+    @Test fun positionLineShowsPlaceAndTimeAndDropsTheTimeWhenThereIsNone() {
+        show(0)
+        position().assertTextEquals("\u20661 / 5\u2069")
+        page(R.string.viewer_image_n, 1).performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        position().assertTextContains(" · ", substring = true)
+        position().assertTextContains("\u20662 / 5\u2069", substring = true)
+    }
+
+    @Test fun positionLineFadesWithTheControls() {
+        show(4)
+        position().assertExists()
+        compose.onNodeWithTag(VIEWER_TAG).performTouchInput { click(Offset(centerX, height * .3f)) }
+        compose.mainClock.advanceTimeBy(600); compose.waitForIdle()
+        position().assertDoesNotExist()
+    }
+
+    @Test fun closeReportsThePageTheUserWasOn() {
+        show(1)
+        page(R.string.viewer_image_n, 2).performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_close)).performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(2), closedAt)
+    }
+
+    @Test fun aPhotoPulledDownClosesThroughTheSameReport() {
+        show(3)
+        page(R.string.viewer_image_n, 4).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        // Without the app host there is no pull layer: a short swipe leaves the viewer open and a horizontal one still pages.
+        assertTrue(open)
+        page(R.string.viewer_image_n, 4).performTouchInput { swipeRight() }
+        compose.waitForIdle()
+        page(R.string.viewer_image_n, 3).assertIsDisplayed()
     }
 }

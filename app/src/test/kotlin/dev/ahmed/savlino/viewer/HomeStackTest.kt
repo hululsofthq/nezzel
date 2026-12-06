@@ -290,7 +290,8 @@ class HomeStackTest {
                 val drag = if (up) "Up from the bar" else "Down from the page"
                 assertEquals("$drag: the sheet followed the finger and settled", if (up) 0f else 1f, compose.runOnIdle { host.progress })
                 assertTrue("$drag: frames that recomposed $frames", frames.count { it > 0 } <= 2)
-                assertTrue("$drag: a threshold frame recomposed too much $frames", frames.max() <= 40)
+                // 44: the position line under the bar adds two scopes to the one frame where the controls fade.
+                assertTrue("$drag: a threshold frame recomposed too much $frames", frames.max() <= 44)
             }
         } finally { Composer.setTracer(null) }
     }

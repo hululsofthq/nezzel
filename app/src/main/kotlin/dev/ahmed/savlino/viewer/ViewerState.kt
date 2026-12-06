@@ -20,7 +20,31 @@ import kotlinx.coroutines.withContext
 /** One page of the viewer: Downloads and Statuses map their own rows into this. */
 data class ViewerItem(val uri: Uri, val isVideo: Boolean, val mimeType: String, val durationMillis: Long? = null,
     val isAudio: Boolean = false,
+    /** When the file was made or posted (epoch millis); shown beside the position under the top bar, hidden when null. */
+    val timeMillis: Long? = null,
     val resumePolicy: dev.ahmed.savlino.playback.ResumePolicy = dev.ahmed.savlino.playback.ResumePolicy.SESSION_ONLY)
+
+/** "12 / 300 · 3:42 PM": the position line under the viewer's top bar. Numbers isolated, Latin digits; no time part without [timeMillis]. */
+internal fun positionLine(page: Int, total: Int, timeMillis: Long?, language: String): String {
+    val place = dev.ahmed.savlino.locale.NezzelFormat.isolate(
+        "${dev.ahmed.savlino.locale.NezzelFormat.count(page + 1, language)} / ${dev.ahmed.savlino.locale.NezzelFormat.count(total, language)}")
+    if (timeMillis == null) return place
+    return "$place · ${dev.ahmed.savlino.locale.NezzelFormat.isolate(viewerTime(timeMillis, language))}"
+}
+
+private val viewerTimes = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateFormat>()
+private fun viewerTime(millis: Long, language: String): String =
+    viewerTimes.getOrPut("$language/${android.icu.util.TimeZone.getDefault().id}") {
+        android.icu.text.DateFormat.getInstanceForSkeleton("jmm",
+            android.icu.util.ULocale.forLanguageTag(dev.ahmed.savlino.locale.NezzelFormat.numericTag(language)))
+    }.let { f -> synchronized(f) { f.format(java.util.Date(millis)) } }
+
+/** A light confirm tick for a completed action in the viewer's bar (Statuses: Save): call the result from the click. */
+@androidx.compose.runtime.Composable
+fun rememberViewerConfirm(): () -> Unit {
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    return { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm) }
+}
 
 /** The tapped item's page; an item that is gone opens the first one. */
 fun viewerStart(items: List<ViewerItem>, uri: Uri): Int = items.indexOfFirst { it.uri == uri }.coerceAtLeast(0)

@@ -52,6 +52,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -79,10 +80,16 @@ import kotlinx.coroutines.launch
 @Composable
 fun MediaViewer(items: List<ViewerItem>, start: Int, language: String, onClose: () -> Unit,
                 onShare: (ViewerItem) -> Unit, onOpenWith: (ViewerItem) -> Unit,
-                library: Set<android.net.Uri>? = null, actions: @Composable RowScope.(ViewerItem) -> Unit = {}) {
+                library: Set<android.net.Uri>? = null, onPageClosed: (Int) -> Unit = {},
+                actions: @Composable RowScope.(ViewerItem) -> Unit = {}) {
     val host = LocalViewerHost.current
+    // The index (in [items]) of the page the user was on when the viewer closed, reported just before [onClose].
+    val lastPage = remember { intArrayOf(start) }
+    val latestPageClosed by rememberUpdatedState(onPageClosed)
+    val latestOnClose by rememberUpdatedState(onClose)
+    val closed: () -> Unit = remember { { latestPageClosed(lastPage[0]); latestOnClose() } }
     // Tests and captures without the app host draw the viewer where it is composed.
-    if (host == null) { if (items.isNotEmpty()) ViewerScreen(items, start, language, onClose, onShare, onOpenWith, actions); return }
+    if (host == null) { if (items.isNotEmpty()) ViewerScreen(items, start, language, closed, onShare, onOpenWith, actions, lastPage); return }
     // These three share one restore slot and are handed back in order: all of them before any return, or a restore
     // with an empty list (library not loaded yet) leaves `shown` for the next viewer's `id` (field crash, 0.5.2-0.5.4).
     val id = androidx.compose.runtime.saveable.rememberSaveable { java.util.UUID.randomUUID().toString() }
@@ -101,8 +108,8 @@ fun MediaViewer(items: List<ViewerItem>, start: Int, language: String, onClose: 
     val kept = remember(id) { KeptPages(items, turn) }
     if (playing == null || kept.turn != turn || items.any { it.uri == playing }) { kept.items = items; kept.turn = turn }
     // Read when drawn: a tap's new page draws in the same frame as this screen, before the new content is handed over.
-    val content: @Composable () -> Unit = { key(shown, turn) { ViewerScreen(kept.items, shown, language, onClose, onShare, onOpenWith, actions) } }
-    SideEffect { request.locals = locals; request.content = content; request.onClose = onClose }
+    val content: @Composable () -> Unit = { key(shown, turn) { ViewerScreen(kept.items, shown, language, closed, onShare, onOpenWith, actions, lastPage) } }
+    SideEffect { request.locals = locals; request.content = content; request.onClose = closed }
     DisposableEffect(host, request) { host.show(request); onDispose { host.dismiss(request) } }
     val tap = host.tapped
     val latest by rememberUpdatedState(items)
@@ -147,7 +154,7 @@ private class KeptPages(var items: List<ViewerItem>, var turn: Int)
 @Composable
 private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, onClose: () -> Unit,
                          onShare: (ViewerItem) -> Unit, onOpenWith: (ViewerItem) -> Unit,
-                         actions: @Composable RowScope.(ViewerItem) -> Unit) {
+                         actions: @Composable RowScope.(ViewerItem) -> Unit, lastPage: IntArray) {
     val playback = rememberViewerPlayback()
     val openedBefore = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val restored = remember { openedBefore.value }
@@ -196,6 +203,7 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
     val pager = rememberPagerState(start.coerceIn(0, items.lastIndex)) { items.size }
     val zooms = remember(items) { items.associate { it.uri to ZoomState() } }
     val current = items[pager.currentPage.coerceIn(0, items.lastIndex)]
+    SideEffect { lastPage[0] = pager.currentPage.coerceIn(0, items.lastIndex) }
     val sharer = LocalFileSharer.current
     val shareScope = rememberCoroutineScope()
     var shareBusy by remember { mutableStateOf(false) }
@@ -289,6 +297,7 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
             AnimatedVisibility(controls.shown, Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(easeOut(reduced)), exit = fadeOut(easeOut(reduced))) {
                 // The shade rides on the sheet with the controls it sits behind and fades with them near the end.
+                Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth().then(if (controls.shown) Modifier else Modifier.clearAndSetSemantics {})
                     .graphicsLayer { alpha = MiniPlayerLayout.content(host?.progress ?: 0f) }.fadesWithSheet(host).fadesWhilePulled(host)
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f), Color.Transparent)))
@@ -326,6 +335,9 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
                         Icon(painterResource(R.drawable.ic_ms_open_in_new), stringResource(R.string.saved_open_with))
                     }
                 }
+                // Fades with the bar (same visibility); sits over the picture's top edge, so it carries its own shadow.
+                PositionLine(pager.currentPage.coerceIn(0, items.lastIndex), items.size, current.timeMillis, language, host, Modifier.align(Alignment.CenterHorizontally))
+                }
             }
         }
     }
@@ -335,9 +347,20 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
     }
 }
 
+/** Its own composable, so a pull or fade that recomposes the screen skips it: the same inputs draw the same line. */
+@Composable
+private fun PositionLine(page: Int, total: Int, timeMillis: Long?, language: String, host: ViewerHostState?, modifier: Modifier) {
+    androidx.compose.foundation.text.BasicText(positionLine(page, total, timeMillis, language),
+        modifier.testTag(POSITION_TAG).graphicsLayer { alpha = MiniPlayerLayout.content(host?.progress ?: 0f) }
+            .fadesWithSheet(host).fadesWhilePulled(host), style = POSITION_STYLE, maxLines = 1)
+}
 internal val TOP_BAR = 56.dp
+private val POSITION_STYLE = androidx.compose.ui.text.TextStyle(color = Color.White.copy(alpha = .85f), fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+    shadow = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = .7f), blurRadius = 6f))
 /** The viewer page's root, for tests that tell its nodes from the screen below. */
 const val VIEWER_TAG = "media_viewer"
+/** The "12 / 300 · 3:42 PM" line under the top bar. */
+const val POSITION_TAG = "viewer_position_line"
 
 /** Longest screen side in pixels: decode no larger than the screen can show. */
 @Composable
