@@ -201,4 +201,46 @@ class StatusArchiveTest {
     @Test fun packageFolderNamesCannotEscape() {
         assertEquals("app", StatusArchive.safe("..")); assertEquals("app", StatusArchive.safe("/")); assertEquals("com.whatsapp.w4b", StatusArchive.safe("com.whatsapp.w4b"))
     }
+
+    @Test fun anItemThatCannotFitDeletesNothing() = runBlocking {
+        settings = settings.copy(capBytes = 100)
+        archive.copy(listOf(status("old.jpg", 30, clock - 30), status("new.jpg", 60, clock - 10)))
+        assertEquals(90L, archive.usedBytes())
+        // Bigger than the cap, then one that would need the newer file to go: both skipped, nothing evicted.
+        assertEquals(0, archive.copy(listOf(status("huge.jpg", 150, clock - 1))))
+        assertEquals(0, archive.copy(listOf(status("mid.jpg", 80, clock - 20))))
+        assertEquals(90L, archive.usedBytes()); assertEquals(2, archive.usage().files)
+    }
+
+    private fun watched(onRead: () -> Unit) = StatusArchive(root, { uri ->
+        object : FileInputStream(File(uri.path!!)) { override fun read(b: ByteArray): Int { onRead(); return super.read(b) } }
+    }, { settings }, { free }, { clock })
+
+    @Test fun aTrimDuringACopyDoesNotTakeItsTempFile() = runBlocking {
+        lateinit var watching: StatusArchive
+        watching = watched { watching.trim() }
+        assertEquals(1, watching.copy(listOf(status("a.jpg", 10))))
+        assertEquals(10L, watching.usedBytes())
+    }
+
+    @Test fun settingsLoweredDuringACopyAreHonouredAtTheCommit() = runBlocking {
+        var once = true
+        val capLowered = watched { if (once) { once = false; settings = settings.copy(capBytes = 5) } }
+        assertEquals(0, capLowered.copy(listOf(status("a.jpg", 10))))
+        assertEquals(0L, capLowered.usedBytes()); assertFalse(root.walkTopDown().any { it.isFile })
+        settings = ArchiveSettings(true, 3, 500 * mb)
+        once = true
+        val windowShortened = watched { if (once) { once = false; settings = settings.copy(days = 1) } }
+        assertEquals(0, windowShortened.copy(listOf(status("b.jpg", 10, clock - 2 * day))))
+        assertEquals(0L, windowShortened.usedBytes())
+    }
+
+    @Test fun oddSuffixesNeverBecomeTempOrMislabelTheKind() = runBlocking {
+        assertEquals(1, archive.copy(listOf(status("n.tmp", 10, clock - 1))))
+        assertEquals(10L, archive.usedBytes())  // counted, not swept as a temp
+        archive.trim(); assertEquals(10L, archive.usedBytes())
+        fun ext(name: String, video: Boolean) = StatusArchive.extensionOf(status(name, 1, video = video))
+        assertEquals("jpg", ext("n.TMP", false)); assertEquals("mp4", ext("v.MP4", true)); assertEquals("mp4", ext("v.jpg", true))
+        assertEquals("jpg", ext("v.mp4", false)); assertEquals("png", ext("p.PNG", false)); assertEquals("jpg", ext("noext", false))
+    }
 }

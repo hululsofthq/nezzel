@@ -38,6 +38,8 @@ class StatusArchive(
     private val copyLock = Mutex()
     /** Bumped by [clear]: a copy that started before it never lands. */
     private var generation = 0
+    /** Temp files being written (guarded by [lock]); sweeps and folder pruning leave them and their folders alone. */
+    private val activeTemps = hashSetOf<File>()
 
     /**
      * Copies items not yet archived, newest status first within the cap: room is reserved before each copy (older kept files are evicted
@@ -57,7 +59,12 @@ class StatusArchive(
                 if (deviceFreeBytes() < MIN_FREE_BYTES) break
                 val target = fileFor(item)
                 val reserved = synchronized(lock) {
-                    if (target.exists()) null else reserve(item, config)?.let { room -> generation to room }
+                    if (target.exists()) null else reserve(item, config)?.let { room ->
+                        // The folder and the temp are claimed under the lock, so a sweep or prune cannot take them mid-copy.
+                        target.parentFile?.mkdirs()
+                        activeTemps += tempFor(target)
+                        generation to room
+                    }
                 } ?: continue
                 if (copyOne(item, target, reserved.second, reserved.first)) added++
             }
@@ -66,20 +73,22 @@ class StatusArchive(
         added
     }
 
-    /** Under [lock]: evicts older files until the item fits and returns the bytes it may use, or null when it cannot fit. */
+    /** Under [lock]: the bytes the item may use, or null when it cannot fit. Older files are deleted only once the item is known to fit. */
     private fun reserve(item: StatusItem, config: ArchiveSettings): Long? {
         val size = item.sizeBytes ?: 0L
+        if (size < 0 || size > config.capBytes) return null
         val time = item.lastModifiedMillis ?: now()
-        val kept = files().sortedWith(compareBy({ it.lastModified() }, { it.name })).toMutableList()
+        val kept = files().sortedWith(compareBy({ it.lastModified() }, { it.name }))
         var total = kept.sumOf { it.length() }
-        while (total + size > config.capBytes) {
-            val oldest = kept.firstOrNull() ?: return null
+        var victims = 0
+        var freed = 0L
+        while (total - freed + size > config.capBytes) {
+            val oldest = kept.getOrNull(victims) ?: return null
             if (oldest.lastModified() >= time) return null
-            kept.removeAt(0)
-            val length = oldest.length()
-            if (oldest.delete()) total -= length
+            freed += oldest.length(); victims++
         }
-        return config.capBytes - total
+        val deleted = kept.take(victims).sumOf { file -> file.length().also { if (!file.delete()) return null } }
+        return config.capBytes - (total - deleted)
     }
 
     /** Deletes files older than the keep window, then the oldest until the cap holds. Runs even when the archive is off (cleanup of what is left). */
@@ -138,11 +147,9 @@ class StatusArchive(
     fun isArchived(live: StatusItem): Boolean = runCatching { fileFor(live).exists() }.getOrDefault(false)
 
     private fun copyOne(item: StatusItem, target: File, room: Long, started: Int): Boolean {
-        val dir = target.parentFile ?: return false
-        val temp = File(dir, target.name + TEMP)
+        val temp = tempFor(target)
         try {
             if ((item.sizeBytes ?: 0L) > room) return false
-            dir.mkdirs()
             var written = 0L
             val input = open(item.uri) ?: return false
             input.use { source ->
@@ -160,12 +167,16 @@ class StatusArchive(
             }
             if (written == 0L || (item.sizeBytes != null && item.sizeBytes != written)) { temp.delete(); return false }
             temp.setLastModified(item.lastModifiedMillis ?: now())
-            // Off or cleared meanwhile: nothing lands, and no folder is left behind.
+            // Off, cleared, or a lower cap / shorter window meanwhile: judged again with the current settings, so nothing lands that no longer fits.
             return synchronized(lock) {
-                if (generation != started || !settings().enabled || !temp.renameTo(target)) { temp.delete(); pruneEmptyDirs(); false } else true
+                val config = settings()
+                val fits = files().sumOf(File::length) + written <= config.capBytes &&
+                    (item.lastModifiedMillis == null || item.lastModifiedMillis >= cutoff(config))
+                if (generation != started || !config.enabled || !fits || !temp.renameTo(target)) { temp.delete(); false } else true
             }
         } catch (cancelled: CancellationException) { temp.delete(); throw cancelled }
         catch (_: Exception) { temp.delete(); return false }
+        finally { synchronized(lock) { activeTemps -= temp; pruneEmptyDirs() } }
     }
 
     private fun cutoff(config: ArchiveSettings) = now() - config.days * DAY_MILLIS
@@ -182,10 +193,13 @@ class StatusArchive(
 
     private fun files(): List<File> = root.walkTopDown().filter { it.isFile && !it.name.endsWith(TEMP) }.toList()
 
-    private fun sweepTemp() { root.walkTopDown().filter { it.isFile && it.name.endsWith(TEMP) }.forEach { it.delete() } }
+    private fun sweepTemp() { root.walkTopDown().filter { it.isFile && it.name.endsWith(TEMP) && it !in activeTemps }.forEach { it.delete() } }
+
+    private fun tempFor(target: File) = File(target.parentFile, target.name + TEMP)
 
     private fun pruneEmptyDirs() {
-        root.walkBottomUp().filter { it.isDirectory && it != root && it.list().isNullOrEmpty() }.forEach { it.delete() }
+        val busy = activeTemps.flatMap { generateSequence(it.parentFile) { dir -> dir.parentFile } }.toSet()
+        root.walkBottomUp().filter { it.isDirectory && it != root && it !in busy && it.list().isNullOrEmpty() }.forEach { it.delete() }
     }
 
     companion object {
@@ -202,9 +216,14 @@ class StatusArchive(
             return MessageDigest.getInstance("SHA-256").digest(name.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
         }
 
-        private fun extensionOf(item: StatusItem): String {
-            val fromName = item.uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
-            return fromName.takeIf { it.length in 2..4 && it.all(Char::isLetterOrDigit) } ?: if (item.isVideo) "mp4" else "jpg"
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif")
+
+        /** The file name's suffix when it is a known type that agrees with the item's kind; otherwise mp4 / jpg. Never ".tmp" or an odd suffix. */
+        internal fun extensionOf(item: StatusItem): String {
+            val name = item.uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+            val suffix = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+            val allowed = if (item.isVideo) VIDEO_EXTENSIONS else IMAGE_EXTENSIONS
+            return suffix.takeIf { it in allowed } ?: if (item.isVideo) "mp4" else "jpg"
         }
 
         private fun mimeFor(extension: String) = when (extension) {

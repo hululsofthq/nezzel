@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.sync.withLock
 
 /** On-demand WorkManager initialization; workers cannot pass the coordinator's startup barrier. */
 open class NezzelApplication : Application(), Configuration.Provider {
@@ -65,20 +66,30 @@ open class NezzelApplication : Application(), Configuration.Provider {
                 preferences.statusArchiveCapMb * 1_000_000L)
         })
     }
-    /** On starts the daily trim; off with [deleteArchive] removes the copies, off without it keeps them (they still expire). Never starts copying by itself. */
-    fun chooseStatusArchive(on: Boolean, deleteArchive: Boolean = true) {
+    private val archiveSchedule = kotlinx.coroutines.sync.Mutex()
+    /**
+     * On starts the daily trim; off with [deleteArchive] removes the copies, off without it keeps them (they still expire). Never starts
+     * copying by itself. Delete is only for an answered question: a copy may have landed since Settings last looked. The job ends when
+     * the files and the schedule are settled.
+     */
+    fun chooseStatusArchive(on: Boolean, deleteArchive: Boolean = false): Job {
         preferences.statusArchive = on
-        scope.launch {
+        return scope.launch {
             if (!on && deleteArchive) statusArchive.clear()
             scheduleArchiveTrim()
         }
     }
+    /** Clear from Settings: the files go, then the daily trim is dropped if the archive is also off. */
+    suspend fun clearStatusArchive() {
+        withContext(Dispatchers.IO) { statusArchive.clear() }
+        scheduleArchiveTrim()
+    }
     /** A smaller window or cap applies at once, not at the next daily run. */
-    fun statusArchiveChanged() { scope.launch { statusArchive.trim() } }
-    /** The daily trim runs while the archive is on or any copy is left; it cancels itself once an off archive is empty. */
-    internal fun scheduleArchiveTrim() {
+    fun statusArchiveChanged(): Job = scope.launch { statusArchive.trim() }
+    /** The daily trim runs while the archive is on or any copy is left; it cancels itself once an off archive is empty. Reads the latest state under a lock, so toggles in a row end consistent. */
+    internal suspend fun scheduleArchiveTrim() = archiveSchedule.withLock {
         val work = androidx.work.WorkManager.getInstance(this)
-        if (!preferences.statusArchive && statusArchive.usedBytes() == 0L) { work.cancelUniqueWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK); return }
+        if (!preferences.statusArchive && statusArchive.usedBytes() == 0L) { work.cancelUniqueWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK); return@withLock }
         work.enqueueUniquePeriodicWork(dev.ahmed.savlino.statuses.StatusArchiveTrimWorker.WORK, androidx.work.ExistingPeriodicWorkPolicy.KEEP,
             androidx.work.PeriodicWorkRequestBuilder<dev.ahmed.savlino.statuses.StatusArchiveTrimWorker>(1, java.util.concurrent.TimeUnit.DAYS)
                 .setConstraints(androidx.work.Constraints.Builder().setRequiresBatteryNotLow(true).build()).build())

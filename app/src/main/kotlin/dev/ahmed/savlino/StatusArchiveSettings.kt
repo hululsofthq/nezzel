@@ -37,21 +37,22 @@ internal fun StatusArchiveSettings(app: NezzelApplication, language: String) {
     val scope = rememberCoroutineScope()
     SettingsGroup(stringResource(R.string.archive_heading)) {
         SwitchSetting(stringResource(R.string.archive_switch), stringResource(R.string.archive_help), on, R.drawable.ic_ms_history) { value ->
-            if (value) { on = true; app.chooseStatusArchive(true) }
+            if (value) { on = true; scope.launch { app.chooseStatusArchive(true).join(); refresh++ } }
             else if ((used ?: 1) > 0) askOff = true
-            else { on = false; app.chooseStatusArchive(false) }
+            // Nothing was there a moment ago: no delete (a background copy may have landed since); the trim still expires it.
+            else { on = false; scope.launch { app.chooseStatusArchive(false, deleteArchive = false).join(); refresh++ } }
         }
         if (askOff) InlineAsk(stringResource(R.string.archive_off_ask), stringResource(R.string.archive_delete), stringResource(R.string.archive_off_keep),
-            onYes = { askOff = false; on = false; app.chooseStatusArchive(false, deleteArchive = true); refresh++ },
-            onNo = { askOff = false; on = false; app.chooseStatusArchive(false, deleteArchive = false); refresh++ })
+            onYes = { askOff = false; on = false; scope.launch { app.chooseStatusArchive(false, deleteArchive = true).join(); refresh++ } },
+            onNo = { askOff = false; on = false; scope.launch { app.chooseStatusArchive(false, deleteArchive = false).join(); refresh++ } })
         if (on) {
             ArchiveChoice(stringResource(R.string.archive_days_title), ARCHIVE_DAYS, days,
                 { stringResource(when (it) { 1 -> R.string.archive_days_1; 3 -> R.string.archive_days_3; else -> R.string.archive_days_7 }) }) {
-                days = it; prefs.statusArchiveDays = it; app.statusArchiveChanged(); refresh++
+                days = it; prefs.statusArchiveDays = it; scope.launch { app.statusArchiveChanged().join(); refresh++ }
             }
             ArchiveChoice(stringResource(R.string.archive_cap_title), ARCHIVE_CAPS_MB, cap,
                 { NezzelFormat.size(it * 1_000_000L, language) }, help = stringResource(R.string.archive_cap_help)) {
-                cap = it; prefs.statusArchiveCapMb = it; app.statusArchiveChanged(); refresh++
+                cap = it; prefs.statusArchiveCapMb = it; scope.launch { app.statusArchiveChanged().join(); refresh++ }
             }
         }
         val bytes = used
@@ -62,7 +63,7 @@ internal fun StatusArchiveSettings(app: NezzelApplication, language: String) {
         }
         if ((bytes ?: 0) > 0 && !askOff) {
             if (askClear) InlineAsk(stringResource(R.string.archive_clear_ask), stringResource(R.string.archive_delete), stringResource(R.string.cancel),
-                onYes = { askClear = false; scope.launch { withContext(Dispatchers.IO) { app.statusArchive.clear() }; refresh++ } },
+                onYes = { askClear = false; scope.launch { app.clearStatusArchive(); refresh++ } },
                 onNo = { askClear = false })
             else SettingsNavRow(stringResource(R.string.archive_clear), R.drawable.ic_ms_delete, chevron = false) { askClear = true }
         }
