@@ -34,7 +34,14 @@ internal fun coverSize(srcW: Int, srcH: Int, w: Int, h: Int): Pair<Int, Int> {
     val widthLimits = tw * srcH >= th * srcW
     val outW = if (widthLimits) tw else (srcW * th + srcH - 1) / srcH
     val outH = if (widthLimits) (srcH * tw + srcW - 1) / srcW else th
-    return if (outW >= srcW || outH >= srcH) srcW to srcH else outW.toInt() to outH.toInt()
+    val (resW, resH) = if (outW >= srcW || outH >= srcH) srcW.toLong() to srcH.toLong() else outW to outH
+    // Extreme shapes (long screenshots, panoramas) would decode far past the tile: shrink by the smallest
+    // integer divisor that keeps the decode within 4x the tile's area.
+    val cap = 4 * tw * th
+    if (resW * resH <= cap) return resW.toInt() to resH.toInt()
+    var div = 2L
+    while ((srcW / div) * (srcH / div) > cap) div++
+    return maxOf(1L, srcW / div).toInt() to maxOf(1L, srcH / div).toInt()
 }
 
 /** A video's stored size is before rotation; frames come back rotated, so 90 and 270 swap the sides. */

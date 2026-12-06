@@ -14,7 +14,8 @@ class ThumbnailSizeTest {
             listOf(1920, 1080, 320, 320, 569, 320),
             listOf(1000, 1000, 320, 180, 320, 320),
             listOf(100, 100, 320, 320, 100, 100),   // tiny stays tiny, never upscaled
-            listOf(300, 2000, 320, 320, 300, 2000), // narrow strip below the tile width: untouched
+            listOf(300, 2000, 320, 320, 150, 1000), // narrow strip: full size would pass 4x the tile area, so halve it
+            listOf(200, 400, 320, 320, 200, 400),   // small strip within the cap: untouched
             listOf(4000, 3001, 321, 321, 428, 321), // odd sizes round up so no side drops below the tile
         )
         for (r in table) {
@@ -22,7 +23,15 @@ class ThumbnailSizeTest {
 
             val (w, h) = coverSize(sw, sh, tw, th)
             assertEquals("$sw x $sh into $tw x $th", ew to eh, w to h)
-            if (w < sw) assertTrue(w >= tw && h >= th)
+            if (w < sw && sw >= tw && sh >= th) assertTrue(w >= tw && h >= th)
+        }
+    }
+
+    @Test fun extremeShapesNeverDecodeFarPastTheTile() {
+        // A long screenshot and a wide panorama would need ~15,000 px on one side to cover the tile.
+        for ((sw, sh) in listOf(1080 to 50000, 50000 to 1080, 100 to 20000)) {
+            val (w, h) = coverSize(sw, sh, 323, 428)
+            assertTrue("$sw x $sh -> $w x $h", w.toLong() * h <= 4L * 323 * 428)
         }
     }
 
