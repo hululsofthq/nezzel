@@ -93,8 +93,12 @@ sealed interface GridEntry {
     val key: String
     data class Header(val section: StatusSection) : GridEntry { override val key get() = "section:${section.key}" }
     data object SeenBefore : GridEntry { override val key get() = "seen-before" }
-    data class Status(val item: StatusItem, val section: StatusSection) : GridEntry { override val key get() = item.uri.toString() }
+    /** [section] is null in a flat grid (sorted by length or size, where time sections mean nothing). */
+    data class Status(val item: StatusItem, val section: StatusSection?) : GridEntry { override val key get() = item.uri.toString() }
 }
+
+/** A flat grid's rows: statuses only, no headers and no seen-before line. */
+fun flatEntries(items: List<StatusItem>): List<GridEntry> = items.map { GridEntry.Status(it, null) }
 
 /** The grid's rows in order: each section under its header, with the seen-before line where the new statuses end. */
 fun gridEntries(sections: List<StatusSection>, mark: Long?): List<GridEntry> {

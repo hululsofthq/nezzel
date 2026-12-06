@@ -48,7 +48,7 @@ class StatusesScreenTest {
     private fun show(library: StatusLibrary?) {
         activity.setContent {
             NezzelTheme(ThemePref.Light, false) {
-                dev.ahmed.savlino.viewer.ViewerHost { CompositionLocalProvider(LocalStatusMedia provides media) { StatusesScreen(library, "en") } }
+                dev.ahmed.savlino.viewer.ViewerHost { CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts()) { StatusesScreen(library, "en") } }
             }
         }
         compose.waitForIdle()
@@ -105,7 +105,7 @@ class StatusesScreenTest {
         tiles(R.string.statuses_photo).assertCountEquals(4)
         compose.onAllNodes(hasContentDescription(s(R.string.statuses_saved), substring = true)).assertCountEquals(3)
         compose.onAllNodes(hasContentDescription("0:15", substring = true)).onFirst().assertExists()
-        listOf(R.string.statuses_filter_all, R.string.statuses_filter_photos, R.string.statuses_filter_videos, R.string.statuses_hide_saved)
+        listOf(R.string.statuses_filter_all, R.string.statuses_filter_photos, R.string.statuses_filter_videos, R.string.statuses_hide_done)
             .forEach { val touch = compose.onNode(hasText(s(it)) and hasClickAction()).fetchSemanticsNode().touchBoundsInRoot
                 assertTrue(touch.height >= 48 * activity.resources.displayMetrics.density - 1) }
         compose.onNodeWithText(s(R.string.statuses_filter_photos)).performClick()
@@ -160,7 +160,7 @@ class StatusesScreenTest {
         var route by mutableStateOf("Statuses")
         activity.setContent {
             NezzelTheme(ThemePref.Light, false) {
-                CompositionLocalProvider(LocalStatusMedia provides media) {
+                CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts()) {
                     dev.ahmed.savlino.ui.nav.TabContent(route) { if (it == "Statuses") StatusesScreen(library, "en") else androidx.compose.material3.Text(it) }
                 }
             }
@@ -186,7 +186,7 @@ class StatusesScreenTest {
         activity.setContent {
             if (shown) CompositionLocalProvider(LocalSaveableStateRegistry provides registry) {
                 NezzelTheme(ThemePref.Light, false) {
-                    dev.ahmed.savlino.viewer.ViewerHost { CompositionLocalProvider(LocalStatusMedia provides media) { StatusesScreen(library, "en") } }
+                    dev.ahmed.savlino.viewer.ViewerHost { CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts()) { StatusesScreen(library, "en") } }
                 }
             }
         }
@@ -332,7 +332,7 @@ class StatusesScreenTest {
         val library = FakeStatusLibrary(ready())
         activity.setContent {
             NezzelTheme(ThemePref.Light, false) {
-                CompositionLocalProvider(LocalStatusMedia provides media) {
+                CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts()) {
                     StatusesScreen(library, "en")
                 }
             }
@@ -381,7 +381,7 @@ class StatusesScreenTest {
         activity.setContent {
             state = rememberStatusesState(library)
             NezzelTheme(ThemePref.Light, false) {
-                CompositionLocalProvider(LocalStatusMedia provides media) {
+                CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts()) {
                     dev.ahmed.savlino.ui.nav.TabContent(route) { if (it == "Statuses") StatusesScreen(library, "en", state) else androidx.compose.material3.Text(it) }
                 }
             }
@@ -416,5 +416,43 @@ class StatusesScreenTest {
         val width = activity.resources.displayMetrics.widthPixels
         assertTrue("two columns: each picture is wider than a third", first.width > width / 3f)
         compose.onAllNodes(gridSaves(), useUnmergedTree = true).onFirst().assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test fun videosRefineByLengthAndSortByLengthDropsTheTimeSections() {
+        show(FakeStatusLibrary(ready()))
+        val long = activity.getString(R.string.statuses_filter_long, "30")
+        compose.onNodeWithText(long).assertDoesNotExist()
+        compose.onNodeWithText(s(R.string.statuses_filter_videos)).performClick()
+        compose.waitForIdle()
+        listOf(activity.getString(R.string.statuses_filter_short, "30"), long, s(R.string.statuses_filter_sound)).forEach {
+            val touch = compose.onNode(hasText(it) and hasClickAction()).fetchSemanticsNode().touchBoundsInRoot
+            assertTrue(touch.height >= 48 * activity.resources.displayMetrics.density - 1)
+        }
+        compose.onNodeWithText(long).performClick()
+        compose.waitForIdle()
+        // Fake facts: even numbers run 30 s or longer (videos 6 and 8 of the mixed grid).
+        tiles(R.string.statuses_video).assertCountEquals(2)
+        compose.onNodeWithText(long).performClick()
+        tiles(R.string.statuses_video).assertCountEquals(5)
+
+        val section = activity.resources.getQuantityString(R.plurals.statuses_count, 5, "5")
+        compose.onNodeWithText(section).assertExists()
+        compose.onNodeWithContentDescription(activity.getString(R.string.statuses_sort_accessibility, s(R.string.saved_sort_newest))).performClick()
+        compose.onNodeWithText(s(R.string.statuses_sort_longest)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(section).assertDoesNotExist()
+        compose.onNodeWithContentDescription(activity.getString(R.string.statuses_sort_accessibility, s(R.string.statuses_sort_longest))).assertExists()
+    }
+
+    @Test fun aStatusOpenedInTheViewerIsDoneAndHideDoneHidesIt() {
+        show(FakeStatusLibrary(ready(listOf(item(1, false), item(2, false)))))
+        compose.onNodeWithText(s(R.string.statuses_hide_done)).assertDoesNotExist()
+        tiles(R.string.statuses_photo).onFirst().performClick()
+        compose.onNodeWithContentDescription(s(R.string.viewer_close)).performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasContentDescription(s(R.string.statuses_done), substring = true) and hasClickAction()).assertCountEquals(1)
+        compose.onNodeWithText(s(R.string.statuses_hide_done)).performClick()
+        compose.waitForIdle()
+        tiles(R.string.statuses_photo).assertCountEquals(1)
     }
 }

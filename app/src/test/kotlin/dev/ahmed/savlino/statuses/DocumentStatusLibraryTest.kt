@@ -427,6 +427,22 @@ class DocumentStatusLibraryTest {
         assertTrue(ready(library.load()).items.none { it.isNew })
     }
 
+    @Test fun doneMarksSurviveReloadAndLeaveWithTheirFile() = runBlocking {
+        seedPhone()
+        val library = library()
+        library.onPicked(tree("Android/media"))
+        val first = ready(library.load()).items
+        assertTrue(first.none { it.done })
+        val opened = first.first { names(StatusAccess.Ready(emptyList(), emptyList(), listOf(it))) == listOf("b.mp4") }
+        library.markDone(opened)
+        library.markDone(opened)
+        assertEquals(listOf("b.mp4"), names(StatusAccess.Ready(emptyList(), emptyList(), ready(library().load()).items.filter { it.done })))
+        // The status expires: its mark goes with it, so the store never outgrows the folder.
+        assertTrue(File(root, "$wa/accounts/1001/Media/.Statuses/b.mp4").delete())
+        assertTrue(ready(library.load()).items.none { it.done })
+        assertEquals("", marksPrefs.getString("done", null))
+    }
+
     @Test fun forgetReleasesTheGrantAndSourceIsNeverWritten() = runBlocking {
         seedPhone()
         val before = root.walkTopDown().filter { it.isFile }.associate { it.path to (it.readBytes().toList() to it.lastModified()) }

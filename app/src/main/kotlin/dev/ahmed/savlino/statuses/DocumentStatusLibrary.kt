@@ -96,16 +96,19 @@ class DocumentStatusLibrary(
             walk.children(folder.documentId).orEmpty().filter { it.isStatus }.map { source to (walk to it) }
         }
         val seen = marks.seen()
+        val done = marks.done()
         val saved = marks.saved(resolver)
         val items = listed.map { (source, entry) ->
             val (walk, child) = entry
             StatusItem(DocumentsContract.buildDocumentUriUsingTree(walk.tree, child.documentId), source,
                 child.mimeType.startsWith("video/"), child.mimeType, child.size, child.modified,
                 saved = marks.isSaved(saved, child.documentId, child.size, child.modified),
-                isNew = seen != null && marks.seenKey(child.documentId) !in seen)
+                isNew = seen != null && marks.seenKey(child.documentId) !in seen, done = marks.doneKey(child.documentId) in done)
         }.sortedWith(compareByDescending<StatusItem, Long?>(nullsFirst<Long>()) { it.lastModifiedMillis })
         // A partial load (a failed query) must not forget what the failed folders showed last time.
         marks.see(listed.map { it.second.second.documentId }, replace = walks.none { it.failed })
+        // Done marks follow the files: a status that expired takes its mark with it (only a full load can tell).
+        if (walks.none { it.failed }) marks.keepDone(listed.map { it.second.second.documentId })
         val sources = items.map { it.source }.distinct()
             .sortedWith(compareBy({ StatusFolders.PACKAGES.indexOf(it.packageName) }, { it.accountIndex }))
         StatusAccess.Ready(apps, sources, items)
@@ -133,6 +136,11 @@ class DocumentStatusLibrary(
         } finally { watcher.cancel() }
         if (result !is StatusSaveResult.Saved) currentCoroutineContext().ensureActive()
         return result
+    }
+
+    override fun markDone(item: StatusItem) {
+        val id = try { DocumentsContract.getDocumentId(item.uri) } catch (_: IllegalArgumentException) { return }
+        marks.markDone(id)
     }
 
     override suspend fun forget() = withContext(io) { grants.forget() }
@@ -282,6 +290,27 @@ internal class StatusMarks(private val prefs: SharedPreferences) {
 
     fun seenKey(documentId: String) = hash("seen\u0000$documentId")
 
+    /** Statuses opened in the viewer, oldest first (hashed ids only). */
+    fun done(): Set<String> = prefs.getString(DONE, null)?.split('\n')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+
+    @Synchronized fun markDone(documentId: String) {
+        val key = doneKey(documentId)
+        val done = done()
+        if (key !in done) writeDone(done.toList() + key)
+    }
+
+    /** Drops the marks of files that are no longer listed. */
+    @Synchronized fun keepDone(documentIds: Collection<String>) {
+        val listed = documentIds.mapTo(HashSet(), ::doneKey)
+        val done = done()
+        val kept = done.filter { it in listed }
+        if (kept.size != done.size) writeDone(kept)
+    }
+
+    fun doneKey(documentId: String) = hash("done\u0000$documentId")
+
+    private fun writeDone(keys: List<String>) { prefs.edit().putString(DONE, keys.takeLast(CAP).joinToString("\n")).apply() }
+
     private fun savedEntries(): Map<String, String?> =
         prefs.getString(SAVED, null)?.split('\n')?.filter { it.isNotEmpty() }.orEmpty().associate {
             it.substringBefore('\t') to it.substringAfter('\t', "").takeIf(String::isNotEmpty)
@@ -305,6 +334,7 @@ internal class StatusMarks(private val prefs: SharedPreferences) {
     private companion object {
         const val SAVED = "saved"
         const val SEEN = "seen"
+        const val DONE = "done"
         const val CAP = 2000
     }
 }

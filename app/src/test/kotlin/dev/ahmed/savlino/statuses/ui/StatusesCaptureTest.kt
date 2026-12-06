@@ -125,7 +125,7 @@ class StatusesCaptureTest {
         mixed(FakeStatusLibrary.THIRD, offset = 18).drop(2).take(3), apps = listOf(APP, BUSINESS)))
     @Test fun accounts() = shoot("7-accounts", ::threeAccounts, fonts = true)
     @Test fun accountOpen() = shoot("7-account-open", ::threeAccounts, fonts = true, big = true, setup = { open(MAIN) })
-    @Test fun accountHideSaved() = shoot("7-account-hide-saved", ::threeAccounts, big = true, setup = { open(MAIN); hideSaved = true })
+    @Test fun accountHideSaved() = shoot("7-account-hide-saved", ::threeAccounts, big = true, setup = { open(MAIN); hideDone = true })
     @Test fun selecting() = shoot("8-selecting", { FakeStatusLibrary(ready()) }, fonts = true) { first(this, 3).forEach(::toggle) }
     @Test fun saving() = shoot("9-saving", { FakeStatusLibrary(ready()).apply { hold = kotlinx.coroutines.CompletableDeferred() } }) {
         first(this, 3).forEach(::toggle)
