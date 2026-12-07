@@ -233,12 +233,12 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
         try { snapshotFlow { state.selecting && active.value }.collect { dockHidden.value = it } }
         finally { dockHidden.value = false }
     }
-    if (collectionsOpen) {
+    if (COLLECTIONS_ENABLED && collectionsOpen) {
         BackHandler { collectionsOpen = false }
         CollectionsScreen(collections, language) { collectionsOpen = false }
         return
     }
-    if (adding && state.selecting) AddToCollectionSheet(collections, onPick = { id ->
+    if (COLLECTIONS_ENABLED && adding && state.selecting) AddToCollectionSheet(collections, onPick = { id ->
         adding = false
         state.addToCollection(id, state.selectedItems, collectionsStore) { collections.refresh() }
     }, onDismiss = { adding = false })
@@ -274,11 +274,11 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                 Box(Modifier.consumeWindowInsets(TopAppBarDefaults.windowInsets.only(WindowInsetsSides.Top)).collapsing(barState).clipToBounds()) {
                     pages.SharedAxisContent(AccountDepth, joined = Joined.Bottom) { page ->
                         Crossfade(state.selecting, animationSpec = motionSpec(reduced, tween(150)), label = "statuses_bar") { selecting ->
-                            if (selecting) SelectionBar(state, language) { collections.refresh(); adding = true }
+                            if (selecting) SelectionBar(state, language, if (COLLECTIONS_ENABLED) { { collections.refresh(); adding = true } } else null)
                             else if (ready != null && page != null) AccountBar(state, ready, page, media, language, openCollections)
                             // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
                             else ScreenHeader(stringResource(R.string.statuses_tab)) {
-                                if (ready != null) CollectionsAction(openCollections)
+                                if (COLLECTIONS_ENABLED && ready != null) CollectionsAction(openCollections)
                                 if (ready != null && ready.sources.size <= 1) { SortAction(state); SelectAction(state) }
                             }
                         }
@@ -318,6 +318,12 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
     }
     state.preview?.let { opened -> StatusViewer(state, opened, media, language) }
 }
+
+/**
+ * Collections (the bar's folder, Add to collection in select mode, the collections page) are off for 0.6.0: owner
+ * decision, too basic and the need is unclear. The store and its screens stay for a later release.
+ */
+private const val COLLECTIONS_ENABLED = false
 
 private val AccountDepth: (StatusSource?) -> Int = { if (it == null) 0 else 1 }
 
@@ -919,7 +925,7 @@ private fun AccountBar(state: StatusesState, access: StatusAccess.Ready, source:
             subtitle?.let { Text(it, Modifier.testTag("status-account-count"), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        CollectionsAction(onCollections)
+        if (COLLECTIONS_ENABLED) CollectionsAction(onCollections)
         SortAction(state)
         SelectAction(state)
     }
@@ -1137,7 +1143,7 @@ private fun SelectCircle(selected: Boolean, modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelectionBar(state: StatusesState, language: String, onAddToCollection: () -> Unit) {
+private fun SelectionBar(state: StatusesState, language: String, onAddToCollection: (() -> Unit)?) {
     // Picked ones that are copying now still count as picked.
     val count = state.selection.size
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -1153,7 +1159,7 @@ private fun SelectionBar(state: StatusesState, language: String, onAddToCollecti
             } else if (state.canSelect) TextButton(onClick = state::selectAll, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.statuses_select_all))
             }
-            IconButton(onClick = onAddToCollection, enabled = state.selectedItems.isNotEmpty(), modifier = Modifier.size(48.dp)) {
+            if (onAddToCollection != null) IconButton(onClick = onAddToCollection, enabled = state.selectedItems.isNotEmpty(), modifier = Modifier.size(48.dp)) {
                 Icon(painterResource(R.drawable.ic_ms_folder), stringResource(R.string.collections_add_title))
             }
         }

@@ -354,7 +354,10 @@ class StatusesScreenTest {
     @Test fun visibleSelectThenSelectAllSavesEveryUnsavedStatusShown() {
         val library = FakeStatusLibrary(ready())
         show(library)
+        // Collections are off for 0.6.0: no folder in the bar, no Add to collection in select mode.
+        compose.onNodeWithContentDescription(s(R.string.collections_open)).assertDoesNotExist()
         compose.onNode(hasContentDescription(s(R.string.statuses_select)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithContentDescription(s(R.string.collections_add_title)).assertDoesNotExist()
         // The bar's Select all; each section header has its own, named after the section.
         compose.onNode(hasText(s(R.string.statuses_select_all)) and !hasContentDescription(s(R.string.statuses_select_all), substring = true))
             .performClick()
@@ -564,6 +567,7 @@ class StatusesScreenTest {
         assertTrue(kept.copied.isEmpty())
     }
 
+    @org.junit.Ignore("Collections are off for 0.6.0 (COLLECTIONS_ENABLED in StatusesScreen.kt)")
     @Test fun collectionsOpenFromTheBarAndSelectModeAddsToOne() {
         val library = FakeStatusLibrary(ready())
         // App storage outlives one test here: a collection of its own, the only one on screen.
