@@ -726,7 +726,7 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
     @Composable fun Texts(modifier: Modifier) = Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.textPair)) {
         // Each title in its own direction, aligned to its own start and full width: a wrapped or cut Arabic title in an
         // English row keeps both lines whole and flush instead of clipped.
-        Text(NezzelFormat.firstStrong(item.displayName), Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+        Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.bodyLarge.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
         item.postPosition?.let { position ->
             Text(stringResource(R.string.saved_post_position, NezzelFormat.count(position.index, language),
@@ -813,7 +813,7 @@ private fun SavedMenu(item: SavedMedia, meta: String, onShare: () -> Unit, onOpe
                 MediaThumbnail(item, Modifier.size(56.dp), duration = false)
                 val start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.textPair)) {
-                    Text(NezzelFormat.firstStrong(item.displayName), Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleSmall.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
                     Text(meta, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr, textAlign = start),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1123,7 +1123,8 @@ fun HomeRecents(media: List<SavedMedia>, language: String, onOpen: (SavedMedia) 
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
                     MediaThumbnail(item, Modifier.width(112.dp).aspectRatio(16f / 9f), MaterialTheme.shapes.medium)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.textPair)) {
-                        Text(NezzelFormat.firstStrong(item.displayName), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
                         Text(mediaMeta(item, language), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -1173,7 +1174,8 @@ private fun RecentCard(item: SavedMedia, language: String, onOpen: (SavedMedia) 
         MediaThumbnail(item, Modifier.fillMaxWidth().aspectRatio(16f / 10f).padding(bottom = Space.xs), MaterialTheme.shapes.large)
         // Inset from the card's rounded clip: at the corners it cut the meta's first and last letters.
         Column(Modifier.padding(start = Space.xs, end = Space.xs, bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-            Text(NezzelFormat.firstStrong(item.displayName), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
             Text(mediaMeta(item, language), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

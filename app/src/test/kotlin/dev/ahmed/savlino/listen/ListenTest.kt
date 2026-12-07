@@ -1,6 +1,16 @@
 package dev.ahmed.savlino.listen
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import dev.ahmed.savlino.R
+import dev.ahmed.savlino.viewer.ViewerListenLayer
+import kotlinx.coroutines.cancel
+import org.robolectric.RuntimeEnvironment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.CompositionLocalProvider
@@ -51,9 +61,10 @@ class ListenTest {
         assertEquals(SwipeSide.END, swipeSide(-10f, rtl = true))
         assertEquals(SwipeSide.START, swipeSide(10f, rtl = true))
         assertNull(swipeSide(0f, rtl = true))
-        // Mini player: toward start is Next in both languages.
-        assertEquals(MiniStep.NEXT, miniStep(swipeSide(10f, rtl = true)!!))
-        assertEquals(MiniStep.PREVIOUS, miniStep(swipeSide(10f, rtl = false)!!))
+        // Mini player: like its buttons (Next on the right), a swipe toward the left is Next in both languages.
+        assertEquals(MiniStep.NEXT, miniStep(-10f))
+        assertEquals(MiniStep.PREVIOUS, miniStep(10f))
+        assertNull(miniStep(0f))
         // A step commits past 35% of the width or on a fling the same way, never on a fling back.
         assertTrue(stepCommits(-36f, 0f, 100f, 600f))
         assertFalse(stepCommits(-20f, 0f, 100f, 600f))
@@ -163,6 +174,35 @@ class ListenTest {
         assertFalse(flag.read())
     }
 
+    @Test fun twoQuickInsertsIntoAnEmptyQueueKeepBoth() = runTest {
+        val queue = FakeQueue()
+        val listen = listenState(queue)
+        // Both start from an empty queue before either lands: the engine starts it with the first and queues the second.
+        listen.playNext(savedAudio(1)); listen.addToQueue(savedAudio(2)); runCurrent()
+        assertEquals(listOf(1, 2).map { savedAudio(it).uri }, queue.uris())
+        assertEquals(queue.state.value.entries.first().id, queue.state.value.currentId)
+    }
+
+    @Test fun aClosedPlayerComesBackOnlyWhenPlaybackReallyStarts() = runTest {
+        val queue = FakeQueue()
+        val listen = listenState(queue)
+        listen.playAll((1..3).map(::savedAudio), shuffle = false); runCurrent()
+        listen.close(); runCurrent()
+        queue.startFails = true
+        listen.toggle(); runCurrent()
+        assertTrue(listen.closed)
+        listen.playAll((1..2).map(::savedAudio), shuffle = false); runCurrent()
+        assertTrue(listen.closed)
+        listen.jumpTo(queue.state.value.entries[2].id); runCurrent()
+        assertTrue(listen.closed)
+        listen.playNext(savedAudio(7)); runCurrent()
+        assertTrue(listen.closed)
+        assertEquals("FAILED", listen.snackbar.currentSnackbarData?.visuals?.message)
+        queue.startFails = false
+        listen.toggle(); runCurrent()
+        assertFalse(listen.closed)
+    }
+
     @Test fun clearTakesWhatComesAfterTheCurrentFileWithUndo() = runTest {
         val queue = FakeQueue()
         val listen = listenState(queue)
@@ -174,6 +214,32 @@ class ListenTest {
         assertEquals("CLEARED", listen.snackbar.currentSnackbarData?.visuals?.message)
         listen.undoForTest(); runCurrent()
         assertEquals(before, queue.state.value.entries)
+    }
+
+    @Test fun listenPageButtonsTakeTheirTapsInsideTheViewer() {
+        val queue = FakeQueue()
+        val scope = kotlinx.coroutines.MainScope()
+        val listen = ListenState(queue, scope)
+        val entries = (1..3).map { QueueEntry("e$it", savedAudio(it).uri) }
+        queue.state.value = QueueState(entries, "e2", playWhenReady = false)
+        var canvasTaps = 0
+        val app = RuntimeEnvironment.getApplication()
+        Robolectric.buildActivity(ComponentActivity::class.java).create().start().resume().visible().get().setContent {
+            CompositionLocalProvider(LocalListen provides listen) {
+                // The viewer's canvas: a tap there toggles its controls.
+                Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { canvasTaps++ } }) {
+                    ViewerListenLayer(true, false, "en", onEmpty = {}, onCollapse = {})
+                }
+            }
+        }
+        compose.onNodeWithContentDescription(app.getString(R.string.viewer_play)).performClick()
+        compose.runOnIdle { assertTrue(queue.state.value.playWhenReady) }
+        compose.onNodeWithContentDescription(app.getString(R.string.playback_next)).performClick()
+        compose.runOnIdle { assertEquals(1, queue.steps) }
+        // A tap on the page's own background stays on the page: the viewer under it never toggles.
+        compose.onNodeWithTag(LISTEN_PAGE_TAG).performTouchInput { click(center) }
+        compose.runOnIdle { assertEquals(0, canvasTaps) }
+        scope.cancel()
     }
 
     @Test fun downloadsRowPlaysNextOnlyTowardStartInEitherLanguage() {
@@ -209,22 +275,27 @@ private class FakeQueue : QueueCommands {
     private fun edit(entries: List<QueueEntry>, current: QueueEntryId? = state.value.currentId) {
         state.value = state.value.copy(entries = entries, currentId = current)
     }
-    override suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean, start: Int): QueueResult {
+    /** Playback can't start (no audio focus, the service is gone): every start fails. */
+    var startFails = false
+    private fun begin(items: List<SavedMedia>, start: Int): QueueEdit {
+        if (startFails) return QueueEdit(QueueResult.START_FAILED)
         val entries = items.map(::entry)
         state.value = QueueState(entries, entries[start].id, playWhenReady = true, isPlaying = true)
-        return QueueResult.OK
+        return QueueEdit(QueueResult.OK, entries, start, started = true)
     }
-    private suspend fun insert(item: SavedMedia, at: () -> Int): QueueEdit {
+    override suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean, start: Int): QueueResult { yield(); return begin(items, start).result }
+    private suspend fun insert(item: SavedMedia, start: Boolean, at: () -> Int): QueueEdit {
         yield()
+        if (start && state.value.entries.isEmpty()) return begin(listOf(item), 0)
         val index = at()
         val added = entry(item)
         edit(state.value.entries.toMutableList().apply { add(index, added) })
         return QueueEdit(QueueResult.OK, listOf(added), index)
     }
-    override suspend fun playNext(item: SavedMedia) = insert(item) {
+    override suspend fun playNext(item: SavedMedia, startIfEmpty: Boolean) = insert(item, startIfEmpty) {
         state.value.entries.indexOfFirst { it.id == state.value.currentId }.let { if (it < 0) state.value.entries.size else it + 1 }
     }
-    override suspend fun addToQueue(item: SavedMedia) = insert(item) { state.value.entries.size }
+    override suspend fun addToQueue(item: SavedMedia, startIfEmpty: Boolean) = insert(item, startIfEmpty) { state.value.entries.size }
     override suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult = QueueResult.OK
     override suspend fun remove(id: QueueEntryId): QueueEdit {
         yield()
@@ -245,9 +316,11 @@ private class FakeQueue : QueueCommands {
         edit(state.value.entries.toMutableList().apply { addAll(edit.index.coerceIn(0, size), edit.entries) }); return QueueResult.OK
     }
     override suspend fun stop(): QueueResult { stopped = true; state.value = state.value.copy(playWhenReady = false, isPlaying = false); return QueueResult.OK }
-    override suspend fun play(): QueueResult { state.value = state.value.copy(playWhenReady = true, isPlaying = true); return QueueResult.OK }
+    override suspend fun play(): QueueResult { if (startFails) return QueueResult.START_FAILED; state.value = state.value.copy(playWhenReady = true, isPlaying = true); return QueueResult.OK }
     override suspend fun pause(): QueueResult { state.value = state.value.copy(playWhenReady = false, isPlaying = false); return QueueResult.OK }
-    override suspend fun next(): QueueResult = QueueResult.OK
+    var steps = 0
+    override suspend fun next(): QueueResult { steps++; return QueueResult.OK }
     override suspend fun previous(): QueueResult = QueueResult.OK
     override suspend fun skipTo(id: QueueEntryId): QueueResult { state.value = state.value.copy(currentId = id); return QueueResult.OK }
+    override suspend fun seekTo(positionMs: Long): QueueResult { state.value = state.value.copy(positionMs = positionMs); return QueueResult.OK }
 }

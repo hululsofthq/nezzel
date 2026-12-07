@@ -70,18 +70,18 @@ class SavedImageUiTest {
     }
     @Test fun imageChipChangesVisibleRowsAndAllVideoAudioStayCorrect() = render({ screen(listOf(image, video, audio)) }) { a ->
         click(a, string("filter_images"))
-        assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
-        assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Movie")))
-        assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Song")))
+        assertTrue(texts(nodes(a)).contains(("Photo")))
+        assertFalse(texts(nodes(a)).contains(("Movie")))
+        assertFalse(texts(nodes(a)).contains(("Song")))
         click(a, context.getString(R.string.filter_videos))
-        assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Movie")))
-        assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
+        assertTrue(texts(nodes(a)).contains(("Movie")))
+        assertFalse(texts(nodes(a)).contains(("Photo")))
         click(a, context.getString(R.string.filter_audio))
-        assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Song")))
-        assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
+        assertTrue(texts(nodes(a)).contains(("Song")))
+        assertFalse(texts(nodes(a)).contains(("Photo")))
         click(a, context.getString(R.string.filter_all))
         val all = texts(nodes(a))
-        listOf("Photo", "Movie", "Song").forEach { assertTrue(all.toString(), all.contains(NezzelFormat.firstStrong(it))) }
+        listOf("Photo", "Movie", "Song").forEach { assertTrue(all.toString(), all.contains((it))) }
     }
     private fun wrappedChips() {
         RuntimeEnvironment.setFontScale(2f)
@@ -104,7 +104,7 @@ class SavedImageUiTest {
                 click(a, label)
                 assertEquals(true, clickNode(a, label).config[SemanticsProperties.Selected])
             }
-            assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
+            assertTrue(texts(nodes(a)).contains(("Photo")))
         }
     }
     @Test @Config(qualifiers = "en-w320dp-h1200dp-mdpi") fun english200PercentChipsWrapAndRemain48dpClickable() = wrappedChips()

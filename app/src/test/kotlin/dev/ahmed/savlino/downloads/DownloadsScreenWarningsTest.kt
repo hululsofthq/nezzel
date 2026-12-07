@@ -129,7 +129,7 @@ class DownloadsScreenWarningsTest {
             // Nothing left in Downloading: the tabs fold away and the saved files are the screen.
             assertFalse(after.contains(context.getString(R.string.dl_tab_running)))
             val libraryTexts = texts(nodes(a))
-            assertTrue(libraryTexts.contains(dev.ahmed.savlino.locale.NezzelFormat.firstStrong("Movie")))
+            assertTrue(libraryTexts.contains(("Movie")))
         }
     }
 

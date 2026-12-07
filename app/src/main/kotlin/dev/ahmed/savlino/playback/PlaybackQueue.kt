@@ -55,6 +55,8 @@ data class QueueEdit(
     val entries: List<QueueEntry> = emptyList(),
     val index: Int = -1,
     val playingNext: Set<QueueEntryId> = emptySet(),
+    /** The queue was empty: this edit started a new one, playing; there is nothing to Undo. */
+    val started: Boolean = false,
 )
 
 /** What the screens may ask of the queue; [PlaybackQueue] is the real one, tests pass their own. */
@@ -62,8 +64,9 @@ interface QueueCommands {
     val state: StateFlow<QueueState>
     /** The whole list, from [start] (an index into [items]); shuffled lists start anywhere. */
     suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean = false, start: Int = 0): QueueResult
-    suspend fun playNext(item: SavedMedia): QueueEdit
-    suspend fun addToQueue(item: SavedMedia): QueueEdit
+    /** [startIfEmpty]: an empty queue starts playing with this file, in the same locked step (the screens' Play next / Add). */
+    suspend fun playNext(item: SavedMedia, startIfEmpty: Boolean = false): QueueEdit
+    suspend fun addToQueue(item: SavedMedia, startIfEmpty: Boolean = false): QueueEdit
     suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult
     suspend fun remove(id: QueueEntryId): QueueEdit
     /** Everything after the current file goes; the current one plays on. */
@@ -77,6 +80,8 @@ interface QueueCommands {
     suspend fun next(): QueueResult
     suspend fun previous(): QueueResult
     suspend fun skipTo(id: QueueEntryId): QueueResult
+    /** The current file from [positionMs] (the seek bar, ±10 s). */
+    suspend fun seekTo(positionMs: Long): QueueResult
 }
 
 /** App-internal commands. Once loaded, the session player's playlist is the live queue. */
@@ -153,28 +158,35 @@ class PlaybackQueue internal constructor(
         if (sources.any { !validQueueUri(it.uri) }) return@command QueueResult.INVALID_SOURCE
         val ordered = if (shuffle) sources.shuffled() else sources
         val at = if (shuffle) 0 else items.getOrNull(start)?.let { sources.indexOf(it) }?.coerceAtLeast(0) ?: 0
+        begin(ordered, at).result
+    }
+
+    /** A new queue of [ordered], playing from [at]; called inside the command lock. */
+    private suspend fun begin(ordered: List<SavedMedia>, at: Int): QueueEdit {
         val first = ordered[at]
         checkpointFile(player)?.join()
         val position = resumeWrites.withLock {
             environment.resume.position(savedItem(first.uri), first.size, first.durationMillis ?: 0)
         }
-        val target = activePlayer() ?: return@command QueueResult.START_FAILED
+        val target = activePlayer() ?: return QueueEdit(QueueResult.START_FAILED)
         environment.videoOwner?.pause()
         val entries = ordered.map { entry(it.uri) }
         mutableState.value = mutableState.value.copy(playingNext = emptySet())
         install(target, entries, at, position)
         target.play()
-        if (player === target) QueueResult.OK else QueueResult.START_FAILED
+        return if (player === target) QueueEdit(QueueResult.OK, entries, at, started = true) else QueueEdit(QueueResult.START_FAILED)
     }
 
-    override suspend fun playNext(item: SavedMedia): QueueEdit = insert(item, next = true)
-    override suspend fun addToQueue(item: SavedMedia): QueueEdit = insert(item, next = false)
+    override suspend fun playNext(item: SavedMedia, startIfEmpty: Boolean): QueueEdit = insert(item, next = true, startIfEmpty)
+    override suspend fun addToQueue(item: SavedMedia, startIfEmpty: Boolean): QueueEdit = insert(item, next = false, startIfEmpty)
 
     /** Returns the entry it made, so an Undo removes exactly that one whatever else was added meanwhile. */
-    private suspend fun insert(item: SavedMedia, next: Boolean): QueueEdit = editCommand {
+    private suspend fun insert(item: SavedMedia, next: Boolean, startIfEmpty: Boolean): QueueEdit = editCommand {
         if (!validQueueUri(item.uri) || (item.kind != SavedMediaKind.AUDIO && item.kind != SavedMediaKind.VIDEO))
             return@editCommand QueueEdit(QueueResult.INVALID_SOURCE)
         val current = mutableState.value
+        // An empty queue starts playing with this file, in the same locked step: two inserts racing never replace each other.
+        if (startIfEmpty && current.entries.isEmpty()) return@editCommand begin(listOf(item), 0)
         if (current.entries.size >= QUEUE_LIMIT) return@editCommand QueueEdit(QueueResult.FULL)
         val playing = current.entries.indexOfFirst { it.id == current.currentId }
         // Nothing current (the queue ran out): both go after what already played, never before it.
@@ -322,6 +334,31 @@ class PlaybackQueue internal constructor(
             target.seekToDefaultPosition(index)
             publish(target)
         }
+        QueueResult.OK
+    }
+
+    override suspend fun seekTo(positionMs: Long): QueueResult = command {
+        val at = positionMs.coerceAtLeast(0)
+        val target = player?.takeIf { loadedOnPlayer && handoff == null }
+        if (target == null) {
+            if (mutableState.value.currentId == null) return@command QueueResult.EMPTY
+            updateDormant(snapshot().copy(positionMs = at))
+        } else {
+            target.seekTo(at)
+            publish(target)
+        }
+        QueueResult.OK
+    }
+
+    /**
+     * Watch on the listen page: the queue pauses and its spot in the file is written before the video, opening again,
+     * reads it back. The queue itself stays as it is.
+     */
+    internal suspend fun pauseForWatch(): QueueResult = command {
+        val target = player?.takeIf { loadedOnPlayer && handoff == null } ?: return@command QueueResult.OK
+        target.pause()
+        checkpointFile(target)?.join()
+        publish(target)
         QueueResult.OK
     }
 

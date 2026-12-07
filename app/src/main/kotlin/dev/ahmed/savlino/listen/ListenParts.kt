@@ -111,9 +111,10 @@ internal fun Modifier.progressLine(progress: ListenProgress, color: Color, track
 internal fun isRtl() = LocalLayoutDirection.current == LayoutDirection.Rtl
 
 /**
- * A title's own direction, from its first strong letter. [TextDirection.Content] can't see through the isolate that
- * [dev.ahmed.savlino.locale.NezzelFormat.firstStrong] wraps a title in, so an Arabic title in an English row would be laid
- * out left to right and cut on the wrong side; with this, its lines and its "…" sit right, aligned to its own start.
+ * A title's own direction, from its first strong letter, for a title that stands alone on its line(s). Pass the bare title,
+ * not one wrapped in [dev.ahmed.savlino.locale.NezzelFormat.firstStrong]: the isolate marks around it took a sliver at
+ * the line's edges and showed as an indent. With this, an
+ * Arabic title in an English row (or the reverse) is laid out in its own direction and aligned to its own start.
  */
 fun titleDirection(value: String): TextDirection {
     for (char in value) when (Character.getDirectionality(char)) {

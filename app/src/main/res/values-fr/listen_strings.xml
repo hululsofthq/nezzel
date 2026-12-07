@@ -43,4 +43,5 @@
     <string name="listen_minutes">%1$s min</string>
     <string name="listen_group_next">Juste après · %1$s</string>
     <string name="listen_group_later">Ensuite · %1$s</string>
+    <string name="listen_watch">Regarder</string>
 </resources>

@@ -9,6 +9,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.Tracks
 import dev.ahmed.savlino.downloads.SavedMedia
 import java.io.File
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -269,6 +270,15 @@ class PlaybackQueueTest {
         assertEquals(3, live.state.value.entries.size)
         assertEquals(4_000L, live.state.value.positionMs)
         assertNotNull(live.state.value.currentId)
+
+        // Into an empty queue: two inserts sent together. The first starts it, the second queues after it.
+        val (empty, _) = startQueue(File(temp.root, "empty.json"))
+        val first = async { empty.playNext(savedAudio(5), startIfEmpty = true) }
+        val second = async { empty.addToQueue(savedAudio(6), startIfEmpty = true) }
+        assertTrue(first.await().started)
+        assertFalse(second.await().started)
+        assertEquals(listOf(5, 6).map { savedAudio(it).uri }, empty.state.value.entries.map { it.uri })
+        assertEquals(empty.state.value.entries.first().id, empty.state.value.currentId)
     }
 
     private fun startQueue(

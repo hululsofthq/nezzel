@@ -305,11 +305,11 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
                     else Box(Modifier.padding(top = TOP_BAR)) { ZoomableImage(item, zooms.getValue(item.uri)) }
                 }
             }
-            AnimatedVisibility(controls.shown, Modifier.align(Alignment.TopCenter),
+            AnimatedVisibility(controls.shown && !controls.listening, Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(easeOut(reduced)), exit = fadeOut(easeOut(reduced))) {
                 // The shade rides on the sheet with the controls it sits behind and fades with them near the end.
                 // Hidden from TalkBack as a whole while it fades out, the position line included.
-                Column(Modifier.fillMaxWidth().then(if (controls.shown) Modifier else Modifier.clearAndSetSemantics {})) {
+                Column(Modifier.fillMaxWidth().then(if (controls.shown && !controls.listening) Modifier else Modifier.clearAndSetSemantics {})) {
                 Row(Modifier.fillMaxWidth()
                     .graphicsLayer { alpha = MiniPlayerLayout.content(host?.progress ?: 0f) }.fadesWithSheet(host).fadesWhilePulled(host)
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f), Color.Transparent)))

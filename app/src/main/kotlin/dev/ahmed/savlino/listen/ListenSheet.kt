@@ -79,11 +79,11 @@ internal fun ListenSheetContent(listen: ListenState, state: QueueState, language
         Column(Modifier.fillMaxSize()) {
             AnimatedContent(expanded, transitionSpec = { fadeIn(tween(if (reduced) 0 else 150)) togetherWith fadeOut(tween(if (reduced) 0 else 100)) },
                 label = "listen-player") { pinned ->
-                if (pinned) Box(Modifier.padding(horizontal = Space.m)) { MiniBarContent(listen, state, language) }
+                if (pinned) NowPlayingHeader(listen, state, language)
                 else PlayerControls(listen, state, language)
             }
             QueueHeader(listen, state, language)
-            QueueList(listen, state, language, Modifier.weight(1f))
+            QueueList(listen, state, language, compact = expanded, Modifier.weight(1f))
         }
         // Undo shows at the sheet's visible bottom, whatever stop it rests at.
         SnackbarHost(listen.snackbar, Modifier.align(Alignment.TopCenter).navigationBarsPadding().layoutAtVisibleBottom(window.containerSize.height, sheetTop))
@@ -130,6 +130,44 @@ private fun queueLength(millis: Long, language: String): String {
     else stringResource(R.string.listen_minutes, NezzelFormat.count(minutes.toInt(), language))
 }
 
+/**
+ * The full sheet's top: the playing file once, flat (cover, name, "2 of 9", Play/Pause and Next), over a divider. The list
+ * below then starts at what plays next, so the file never shows twice.
+ */
+@Composable
+private fun NowPlayingHeader(listen: ListenState, state: QueueState, language: String) {
+    val entry = state.entries.firstOrNull { it.id == state.currentId } ?: return
+    val index = state.entries.indexOf(entry)
+    val title = rememberEntryTitle(entry.uri)
+    val playing = state.playWhenReady
+    val position = stringResource(R.string.listen_position, NezzelFormat.count(index + 1, language), NezzelFormat.count(state.entries.size, language))
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(start = Space.l, end = Space.s, top = Space.xs, bottom = Space.m),
+            verticalAlignment = Alignment.CenterVertically) {
+            EntryCover(entry.uri, 48.dp, 12.dp)
+            Column(Modifier.weight(1f).padding(horizontal = Space.m).semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                Text(title, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleSmall.copy(textDirection = titleDirection(title), textAlign = TextAlign.Start))
+                Text(position, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            // Transport reads left to right in Arabic too.
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(listen::toggle, Modifier.size(48.dp)) {
+                        Icon(painterResource(if (playing) Media3.drawable.media3_icon_pause else Media3.drawable.media3_icon_play),
+                            stringResource(if (playing) R.string.viewer_pause else R.string.viewer_play), Modifier.size(24.dp))
+                    }
+                    IconButton({ listen.step(MiniStep.NEXT) }, Modifier.size(48.dp), enabled = listen.canStep(state, MiniStep.NEXT)) {
+                        Icon(painterResource(Media3.drawable.media3_icon_next), stringResource(R.string.playback_next), Modifier.size(24.dp))
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    }
+}
+
 @Composable
 private fun PlayerControls(listen: ListenState, state: QueueState, language: String) {
     val entry = state.entries.firstOrNull { it.id == state.currentId } ?: return
@@ -141,7 +179,7 @@ private fun PlayerControls(listen: ListenState, state: QueueState, language: Str
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.l)) {
             EntryCover(entry.uri, 72.dp, 16.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Text(NezzelFormat.firstStrong(title), Modifier.fillMaxWidth(), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                Text(title, Modifier.fillMaxWidth(), maxLines = 3, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium.copy(textDirection = titleDirection(title), textAlign = TextAlign.Start))
                 Text(stringResource(R.string.listen_position, NezzelFormat.count(index + 1, language), NezzelFormat.count(state.entries.size, language)),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -244,7 +282,7 @@ private const val ENTRY = "entry"
  * Play next, newest first) and "Up next". It opens with the current file at its top.
  */
 @Composable
-private fun QueueList(listen: ListenState, state: QueueState, language: String, modifier: Modifier) {
+private fun QueueList(listen: ListenState, state: QueueState, language: String, compact: Boolean, modifier: Modifier) {
     val currentIndex = state.entries.indexOfFirst { it.id == state.currentId }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0))
     val haptics = LocalHapticFeedback.current
@@ -252,7 +290,8 @@ private fun QueueList(listen: ListenState, state: QueueState, language: String, 
     val entries by rememberUpdatedState(state.entries)
     SideEffect { reorder.sync(state.entries) }
     // Opens with the playing file at the top; what already played sits above it (no heading comes before it).
-    LaunchedEffect(list) { if (currentIndex > 0) list.scrollToItem(currentIndex) }
+    // The full sheet shows the playing file in its header and the list starts at what comes next.
+    LaunchedEffect(list, compact) { if (compact) list.scrollToItem(0) else if (currentIndex > 0) list.scrollToItem(currentIndex) }
     val density = LocalDensity.current
     val dragging = reorder.dragging != null
     // Auto-scroll near the list's edges while a row is held, up to 1500 dp/s.
@@ -267,7 +306,7 @@ private fun QueueList(listen: ListenState, state: QueueState, language: String, 
         }
     }
     val after = state.entries.size - 1 - currentIndex
-    if (after <= 0 && state.entries.size <= 1) {
+    if (after <= 0 && (state.entries.size <= 1 || compact)) {
         Column(modifier.fillMaxWidth().padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.s)) {
             Text(stringResource(R.string.listen_nothing_next), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.listen_nothing_next_body), style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
@@ -292,7 +331,7 @@ private fun QueueList(listen: ListenState, state: QueueState, language: String, 
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val viewport = maxHeight
         LazyColumn(Modifier.fillMaxSize().testTag(LISTEN_QUEUE_TAG), state = list) {
-            for (index in 0..playing.coerceAtMost(order.lastIndex)) {
+            if (!compact) for (index in 0..playing.coerceAtMost(order.lastIndex)) {
                 val entry = order[index]
                 item(entry.id, ENTRY) { EntryRow(entry, index) }
             }
@@ -377,7 +416,7 @@ private fun QueueRow(entry: QueueEntry, current: Boolean, played: Boolean, held:
             EntryCover(entry.uri, 48.dp, 12.dp, Modifier.alpha(if (played) .6f else 1f))
             Column(Modifier.weight(1f).padding(horizontal = Space.m, vertical = Space.s).alpha(if (played) .6f else 1f),
                 verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                Text(NezzelFormat.firstStrong(title), Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(title, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge.copy(textDirection = titleDirection(title), textAlign = TextAlign.Start),
                     color = if (current) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
                 if (current || duration != null) Text(listOfNotNull(nowLabel.takeIf { current }, duration?.let(NezzelFormat::durationMillis)).joinToString(" · "),

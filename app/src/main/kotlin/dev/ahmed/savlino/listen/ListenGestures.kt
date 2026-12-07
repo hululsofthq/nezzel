@@ -12,10 +12,18 @@ fun swipeSide(dx: Float, rtl: Boolean): SwipeSide? = when {
     else -> SwipeSide.END
 }
 
-/** The mini player's sideways swipe: toward start plays the next file, toward end the previous one (as YouTube Music, mirrored). */
+/**
+ * The mini player's sideways swipe. Media controls read left to right in every language (Previous on the left, Next on the
+ * right), so the swipe does too: toward the left is Next, toward the right Previous, in Arabic as in English. [dx] is the
+ * physical move in pixels; null for none.
+ */
 enum class MiniStep { NEXT, PREVIOUS }
 
-fun miniStep(side: SwipeSide): MiniStep = if (side == SwipeSide.START) MiniStep.NEXT else MiniStep.PREVIOUS
+fun miniStep(dx: Float): MiniStep? = when {
+    dx < 0f -> MiniStep.NEXT
+    dx > 0f -> MiniStep.PREVIOUS
+    else -> null
+}
 
 /** Numbers from the design's motion table, in dp and dp/s. */
 object ListenMotion {

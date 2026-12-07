@@ -49,4 +49,5 @@
     <string name="listen_minutes">%1$s د</string>
     <string name="listen_group_next">تاليًا · %1$s</string>
     <string name="listen_group_later">بعد ذلك · %1$s</string>
+    <string name="listen_watch">مشاهدة</string>
 </resources>

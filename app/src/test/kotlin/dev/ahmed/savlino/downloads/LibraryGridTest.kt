@@ -348,10 +348,10 @@ class LibraryPolishUiTest {
         provider.insertRow(2, "audio/mpeg", 200)
         screen(repo.query(), repo) { a ->
             click(a, app.getString(R.string.filter_audio))
-            assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Saved 1")))
+            assertFalse(texts(nodes(a)).contains(("Saved 1")))
         }
         screen(repo.query(), repo) { a ->
-            assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Saved 1")))
+            assertTrue(texts(nodes(a)).contains(("Saved 1")))
             assertTrue(action(a, app.getString(R.string.filter_all))!!.config[SemanticsProperties.Selected])
         }
     }
@@ -381,8 +381,8 @@ class LibraryPolishUiTest {
             until(a) { texts(it).contains(app.getString(R.string.saved_renamed, NezzelFormat.isolate("Holiday.mp4"))) }
         }
         screen(repo.query(), repo) { a ->
-            assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Holiday")))
-            assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Saved 1")))
+            assertTrue(texts(nodes(a)).contains(("Holiday")))
+            assertFalse(texts(nodes(a)).contains(("Saved 1")))
         }
     }
     @Test fun securityFailureClosesDialogAndRemovesRenameFromReopenedSheet() = fixture { repo, provider ->

@@ -69,8 +69,8 @@ class ListenState(
 
     /** Play all, Shuffle, or a tap on a file ([start] in [items]); [open] shows the player once it plays. */
     fun playAll(items: List<SavedMedia>, shuffle: Boolean, start: Int = 0, open: Boolean = false) = scope.launch {
-        markClosed(false)
         val result = queue.playAll(items, shuffle, start)
+        if (result == QueueResult.OK) markClosed(false)
         report(result)
         if (open && result == QueueResult.OK) sheetOpen = true
     }
@@ -80,19 +80,17 @@ class ListenState(
     fun addToQueue(item: SavedMedia) = insert(item, next = false)
 
     private fun insert(item: SavedMedia, next: Boolean) = scope.launch {
-        if (queue.state.value.entries.isEmpty()) {
-            markClosed(false)
-            report(queue.playAll(listOf(item), false))
-            return@launch
-        }
-        val edit = if (next) queue.playNext(item) else queue.addToQueue(item)
+        // An empty queue starts with this file inside the same engine step, so two quick inserts never replace each other.
+        val edit = if (next) queue.playNext(item, startIfEmpty = true) else queue.addToQueue(item, startIfEmpty = true)
         if (edit.result != QueueResult.OK) return@launch report(edit.result)
+        if (edit.started) return@launch markClosed(false)
         val added = edit.entries.single()
         if (closed || queue.state.value.currentId == null) {
             // Nothing was playing (the queue ran out, or the player was closed): the file plays now, and the
-            // files kept in the queue stay where they are.
-            markClosed(false)
-            if (queue.skipTo(added.id) == QueueResult.OK) report(queue.play())
+            // files kept in the queue stay where they are. The bar comes back only once it plays.
+            val result = queue.skipTo(added.id).let { if (it == QueueResult.OK) queue.play() else it }
+            if (result == QueueResult.OK) markClosed(false)
+            report(result)
             return@launch
         }
         show(if (next) ListenMessage.PLAYS_NEXT else ListenMessage.ADDED) { queue.remove(added.id) }
@@ -113,8 +111,12 @@ class ListenState(
     fun move(id: QueueEntryId, before: QueueEntryId?) = scope.launch { queue.move(id, before) }
 
     fun toggle() = scope.launch {
-        if (queue.state.value.playWhenReady) queue.pause() else { markClosed(false); report(queue.play()) }
+        if (queue.state.value.playWhenReady) queue.pause()
+        else queue.play().also { if (it == QueueResult.OK) markClosed(false); report(it) }
     }
+
+    /** The seek bar and ±10 s on the listen page. */
+    fun seekTo(positionMs: Long) = scope.launch { queue.seekTo(positionMs) }
 
     fun step(step: MiniStep) = scope.launch { if (step == MiniStep.NEXT) queue.next() else queue.previous() }
 
@@ -139,8 +141,11 @@ class ListenState(
     /** A tap on a queue row: that file plays from its start. */
     fun jumpTo(id: QueueEntryId) = scope.launch {
         if (queue.state.value.currentId == id) return@launch
-        markClosed(false)
-        if (queue.skipTo(id) == QueueResult.OK && !queue.state.value.playWhenReady) report(queue.play())
+        val skipped = queue.skipTo(id)
+        if (skipped != QueueResult.OK) return@launch report(skipped)
+        val result = if (queue.state.value.playWhenReady) QueueResult.OK else queue.play()
+        if (result == QueueResult.OK) markClosed(false)
+        report(result)
     }
 
     /** A video handed over by Listen: the bar shows again even if it was closed before. */

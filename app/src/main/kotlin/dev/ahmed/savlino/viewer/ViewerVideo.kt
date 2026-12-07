@@ -134,11 +134,8 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
     val listenContext = LocalContext.current
     var listenBusy by remember(item.uri) { mutableStateOf(false) }
     var listening by remember(item.uri) { mutableStateOf(false) }
-    // The top bar (Close, Share) stays up over the listen page: nothing there to uncover.
-    DisposableEffect(listening) {
-        if (listening) { controls.show(); controls.focus("listen", true) }
-        onDispose { controls.focus("listen", false) }
-    }
+    // The listen page has its own bar: the viewer's steps aside while it shows.
+    if (listening) DisposableEffect(Unit) { controls.listening = true; onDispose { controls.listening = false } }
     LaunchedEffect(item.uri, resumedAt) { if (resumedAt > 0) { delay(6_000); showResume = false } }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(current, lifecycle) { if (current) owner.foreground(lifecycle.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -351,7 +348,7 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
                 onLongPress = { hold(true) }, onPress = { try { tryAwaitRelease() } finally { hold(false) } })
         }
         .semantics {
-            if (current) customActions = listOfNotNull(
+            if (current && !listening) customActions = listOfNotNull(
                 CustomAccessibilityAction(if (controls.shown) hideLabel else showLabel) { controls.toggle(); true },
                 CustomAccessibilityAction(backLabel) { seekBy(false, false); true }.takeIf { seekable },
                 CustomAccessibilityAction(forwardLabel) { seekBy(true, false); true }.takeIf { seekable })
@@ -381,7 +378,8 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
         if (failure != null) FailureCard(failure, owner::retry, onOpenWith, onClose, Modifier.padding(Space.l))
         if (current) SkipFeedback(skip, reduced)
         // Gone from the tree the moment they hide: a fading button can't be reached by TalkBack or focus.
-        val hidden = if (controls.shown) Modifier else Modifier.clearAndSetSemantics {}
+        // Under the listen page they are out of reach too.
+        val hidden = if (controls.shown && !listening) Modifier else Modifier.clearAndSetSemantics {}
         // The familiar big Back · Play · Forward in the middle, on a light dim so it reads over bright frames.
         // The dim takes no touches, so a tap anywhere else still reaches the canvas.
         if (centre)
@@ -440,11 +438,19 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(top = TOP_BAR + Space.s),
             enter = fadeIn(easeOut(reduced, 120)), exit = fadeOut(easeOut(reduced, 240))) { BoostPill(language) }
         // Listen mode: the page becomes the queue's player, under the viewer's own top bar. The picture's card grows in.
-        AnimatedVisibility(listening, Modifier.fillMaxSize(), enter = fadeIn(easeOut(reduced, 200)) +
-            androidx.compose.animation.scaleIn(easeOut(reduced, 400), initialScale = if (reduced) 1f else 1.04f), exit = fadeOut(easeOut(reduced, 120))) {
-            dev.ahmed.savlino.listen.ListenPage(language, onEmpty = onClose, Modifier.padding(top = TOP_BAR)
-                .pointerInput(Unit) { detectTapGestures { } })
-        }
+        // Minimize leaves the sound in the mini player; Watch brings this video back where the sound got to.
+        ViewerListenLayer(listening, reduced, language, onEmpty = onClose, onCollapse = onClose, watch = item.uri,
+            onWatch = { listenScope.launch { owner.watchAgain(); listening = false } })
+    }
+}
+
+/** Listen mode: the queue's player page over the video page, which it covers whole (its own bar included). */
+@Composable
+internal fun ViewerListenLayer(listening: Boolean, reduced: Boolean, language: String, onEmpty: () -> Unit, onCollapse: () -> Unit,
+                               watch: android.net.Uri? = null, onWatch: () -> Unit = {}) {
+    AnimatedVisibility(listening, Modifier.fillMaxSize(), enter = fadeIn(easeOut(reduced, 200)) +
+        androidx.compose.animation.scaleIn(easeOut(reduced, 400), initialScale = if (reduced) 1f else 1.04f), exit = fadeOut(easeOut(reduced, 120))) {
+        dev.ahmed.savlino.listen.ListenPage(language, onEmpty = onEmpty, onCollapse = onCollapse, watch = watch, onWatch = onWatch)
     }
 }
 

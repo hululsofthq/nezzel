@@ -33,6 +33,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -57,7 +59,8 @@ const val LISTEN_BAR_TAG = "listen_bar"
 
 /**
  * The queue's mini player above the tabs: cover, name, "2 of 9", Play/Pause and Next, with a thin progress line. A tap or a
- * swipe up opens the queue; a sideways swipe steps (toward start = next, mirrored in Arabic); a swipe down closes it with Undo.
+ * swipe up opens the queue; a sideways swipe steps (toward the left = next, in both languages, like the buttons); a swipe
+ * down closes it with Undo.
  * Takes the slot only while nothing else (a viewer's own music bar) is there.
  */
 @Composable
@@ -90,7 +93,6 @@ internal fun MiniBarContent(listen: ListenState, state: QueueState, language: St
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val rtl = isRtl()
     val window = LocalWindowInfo.current
     val gestureInsets = WindowInsets.systemGestures
     val offsetX = remember { Animatable(0f) }
@@ -116,7 +118,7 @@ internal fun MiniBarContent(listen: ListenState, state: QueueState, language: St
             translationY = offsetY.value.coerceAtLeast(-12.dp.toPx())
             alpha = if (offsetY.value > 0f) (1f - offsetY.value / (size.height * 1.5f)).coerceIn(0f, 1f) else 1f
         }
-        .pointerInput(rtl, reduced) {
+        .pointerInput(reduced) {
             val lock = ListenMotion.AXIS_LOCK.dp.toPx()
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -140,7 +142,7 @@ internal fun MiniBarContent(listen: ListenState, state: QueueState, language: St
                     // Ours now: the cover, buttons and tap underneath never see this drag.
                     change.consume()
                     if (axis == 1) {
-                        val step = swipeSide(total.x, rtl)?.let(::miniStep)
+                        val step = miniStep(total.x)
                         val can = step == MiniStep.NEXT && currentCanNext || step == MiniStep.PREVIOUS && currentCanPrevious
                         val follow = if (can) total.x else total.x * ListenMotion.EDGE_RESIST
                         val past = can && abs(total.x) >= size.width * ListenMotion.STEP_SHARE
@@ -152,7 +154,7 @@ internal fun MiniBarContent(listen: ListenState, state: QueueState, language: St
                 val velocity = tracker.calculateVelocity()
                 val dp = density.density
                 if (axis == 1) {
-                    val step = swipeSide(total.x, rtl)?.let(::miniStep)
+                    val step = miniStep(total.x)
                     val can = step == MiniStep.NEXT && currentCanNext || step == MiniStep.PREVIOUS && currentCanPrevious
                     if (step != null && can && stepCommits(total.x, velocity.x, size.width.toFloat(), ListenMotion.STEP_FLING * dp)) {
                         listen.step(step)
@@ -205,16 +207,21 @@ internal fun MiniBarContent(listen: ListenState, state: QueueState, language: St
                 EntryCover(entry.uri, 48.dp, 16.dp)
                 Crossfade(title to position, Modifier.weight(1f).padding(horizontal = 12.dp), animationSpec = tween(if (reduced) 0 else 150), label = "listen-title") { (shownTitle, shownPosition) ->
                     Column(Modifier.clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(NezzelFormat.firstStrong(shownTitle), Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        Text(shownTitle, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleSmall.copy(textDirection = titleDirection(shownTitle), textAlign = TextAlign.Start))
                         Text(shownPosition, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                 }
-                IconButton(listen::toggle, Modifier.size(48.dp)) {
-                    Icon(painterResource(if (playing) Media3.drawable.media3_icon_pause else Media3.drawable.media3_icon_play), playLabel, Modifier.size(24.dp))
-                }
-                IconButton({ listen.step(MiniStep.NEXT) }, Modifier.size(48.dp), enabled = canNext) {
-                    Icon(painterResource(Media3.drawable.media3_icon_next), nextLabel, Modifier.size(24.dp))
+                // Transport reads left to right in Arabic too: Play, then Next on its right.
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(listen::toggle, Modifier.size(48.dp)) {
+                            Icon(painterResource(if (playing) Media3.drawable.media3_icon_pause else Media3.drawable.media3_icon_play), playLabel, Modifier.size(24.dp))
+                        }
+                        IconButton({ listen.step(MiniStep.NEXT) }, Modifier.size(48.dp), enabled = canNext) {
+                            Icon(painterResource(Media3.drawable.media3_icon_next), nextLabel, Modifier.size(24.dp))
+                        }
+                    }
                 }
             }
         }

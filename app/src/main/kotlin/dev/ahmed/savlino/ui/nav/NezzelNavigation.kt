@@ -173,9 +173,7 @@ private fun TabBar(destinations: List<NavigationDestination>, selected: String, 
     Box(modifier.fillMaxWidth().windowInsetsPadding(insets).padding(start = Dock.INSET, end = Dock.INSET, top = Dock.GAP, bottom = Space.m)) {
         // Shrunk music sits just above the tabs.
         Column {
-            dev.ahmed.savlino.viewer.MiniPlayerSlot()
-            // The queue's bar, unless a viewer's own music is in the slot.
-            if (dev.ahmed.savlino.viewer.LocalViewerHost.current?.hasMusicBar != true) dev.ahmed.savlino.listen.ListenMiniBar(language)
+            MiniBars(language)
             // Bound the corners: a growing capsule cuts off large labels near its outer edges.
             Surface(Modifier.fillMaxWidth().miniPlayerTabs(), shape = Dock.SHAPE, color = Dock.barColor, shadowElevation = Dock.SHADOW) {
                 Box(Modifier.padding(Space.xs)) { tabs() }
@@ -296,3 +294,13 @@ private val NoSemantics = Modifier.clearAndSetSemantics {}
 
 @Composable
 private fun NavLabel(text: String) = Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+
+/**
+ * What sits above the tabs: shrunk viewer music, else the queue's bar. One skippable scope, so a tab switch (which
+ * recomposes the tab bar) only enters it.
+ */
+@Composable
+private fun MiniBars(language: String) {
+    dev.ahmed.savlino.viewer.MiniPlayerSlot()
+    if (dev.ahmed.savlino.viewer.LocalViewerHost.current?.hasMusicBar != true) dev.ahmed.savlino.listen.ListenMiniBar(language)
+}

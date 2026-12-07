@@ -41,4 +41,5 @@
     <string name="listen_minutes">%1$s min</string>
     <string name="listen_group_next">Playing next · %1$s</string>
     <string name="listen_group_later">Up next · %1$s</string>
+    <string name="listen_watch">Watch</string>
 </resources>
