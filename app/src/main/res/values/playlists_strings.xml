@@ -5,11 +5,11 @@
         <item quantity="one">%1$s playlist</item>
         <item quantity="other">%1$s playlists</item>
     </plurals>
-    <string name="pls_save_to">Save to playlist</string>
+    <string name="pls_save_to">Add to playlist</string>
     <string name="pls_save_queue">Save as playlist</string>
     <string name="pls_new">New playlist</string>
     <string name="pls_name">Playlist name</string>
-    <string name="pls_name_taken">You already have a playlist with that name</string>
+    <string name="pls_name_taken">Playlist name already in use</string>
     <string name="pls_create">Create</string>
     <string name="pls_done">Done</string>
     <string name="pls_recent">Recent</string>
@@ -27,16 +27,16 @@
     <string name="pls_full">A playlist holds up to %1$s files</string>
     <string name="pls_failed">Couldn\'t save that. Try again</string>
     <string name="pls_none_title">No playlists yet</string>
-    <string name="pls_none_body">Keep the things you like to hear together, like “Bedtime”</string>
+    <string name="pls_none_body">Group your favorites in a playlist, like “Bedtime”</string>
     <string name="pls_empty_title">This playlist is empty</string>
-    <string name="pls_empty_body">Add to it from Downloads with Save to playlist</string>
+    <string name="pls_empty_body">Open a file’s menu in Downloads and choose “Add to playlist”</string>
     <string name="pls_go_downloads">Go to Downloads</string>
     <string name="pls_rename">Rename</string>
     <string name="pls_rename_title">Rename playlist</string>
     <string name="pls_save">Save</string>
     <string name="pls_delete">Delete playlist</string>
     <string name="pls_delete_title">Delete “%1$s”?</string>
-    <string name="pls_delete_body">Only the playlist goes. Your files stay on your phone</string>
+    <string name="pls_delete_body">Your files will stay on your phone</string>
     <string name="pls_delete_confirm">Delete</string>
     <string name="pls_remove">Remove from playlist</string>
     <string name="pls_more">More options</string>
