@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import dev.ahmed.savlino.viewer.LocalViewerGo
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -149,6 +150,12 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
             }
         }
     }
+    val collectionsStore = remember(context) { dev.ahmed.savlino.statuses.StatusCollections.create(context) }
+    val collections = rememberCollectionsModel(collectionsStore)
+    // Collections take the tab's place; Back (or the screen's own back arrow) returns to the statuses.
+    var collectionsOpen by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var adding by remember { mutableStateOf(false) }
+    val openCollections = { collections.refresh(); collectionsOpen = true }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val active = LocalTabActive.current
     LaunchedEffect(state, lifecycle, active) {
@@ -204,10 +211,22 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                 is StatusEvent.Failed -> if (snackbar.showSnackbar(context.getString(R.string.statuses_save_failed),
                         context.getString(R.string.try_again)) == SnackbarResult.ActionPerformed) state.save(event.items)
                 StatusEvent.ReopenPicker -> openPicker()
+                is StatusEvent.Collected -> snackbar.showSnackbar(context.resources.getQuantityString(R.plurals.collections_added, event.added,
+                    NezzelFormat.count(event.added, language), NezzelFormat.firstStrong(event.name)))
+                StatusEvent.CollectFailed -> snackbar.showSnackbar(context.getString(R.string.collections_add_failed))
             }
         }
     }
     BackHandler(state.selecting) { state.exitSelect() }
+    if (collectionsOpen) {
+        BackHandler { collectionsOpen = false }
+        CollectionsScreen(collections, language) { collectionsOpen = false }
+        return
+    }
+    if (adding && state.selecting) AddToCollectionSheet(collections, onPick = { id ->
+        adding = false
+        state.addToCollection(id, state.selectedItems, collectionsStore) { collections.refresh() }
+    }, onDismiss = { adding = false })
     // One account's grid sits a level below the account cards: the bar and the page move together.
     val opened = state.selectedAccount
     val pages = rememberSharedAxis(opened, backTo = null, back = if (!state.selecting && opened != null) state::closeAccount else null,
@@ -218,10 +237,16 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
     val barState = rememberTopAppBarState()
     val bar = TopAppBarDefaults.enterAlwaysScrollBehavior(barState, canScroll = { !state.selecting },
         snapAnimationSpec = if (reduced) snap<Float>() else spring<Float>(stiffness = Spring.StiffnessMediumLow))
-    LaunchedEffect(opened, state.selecting) { barState.heightOffset = 0f }
     val dock = LocalDockPadding.current
     // Lists run on under the floating tabs (padded to end above them); Save N takes that place in select mode.
     val underTabs = !state.selecting && (state.access as? StatusAccess.Ready)?.items?.isNotEmpty() == true
+    LaunchedEffect(opened, state.selecting) { barState.heightOffset = 0f }
+    // Nothing left to scroll (no grid, or choices that leave nothing) must not strand the bar folded away. Read in the
+    // effect, not the body: a tab switch recomposes nothing here.
+    LaunchedEffect(state, barState) {
+        snapshotFlow { (state.access as? StatusAccess.Ready)?.items.isNullOrEmpty() || state.filteredEmpty }
+            .collect { if (it) barState.heightOffset = 0f }
+    }
     Scaffold(
         modifier = if (underTabs) Modifier.underDock(dock) else Modifier,
         topBar = {
@@ -234,10 +259,11 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                 Box(Modifier.consumeWindowInsets(TopAppBarDefaults.windowInsets.only(WindowInsetsSides.Top)).collapsing(barState).clipToBounds()) {
                     pages.SharedAxisContent(AccountDepth, joined = Joined.Bottom) { page ->
                         Crossfade(state.selecting, animationSpec = motionSpec(reduced, tween(150)), label = "statuses_bar") { selecting ->
-                            if (selecting) SelectionBar(state, language)
-                            else if (ready != null && page != null) AccountBar(state, ready, page, media, language)
+                            if (selecting) SelectionBar(state, language) { collections.refresh(); adding = true }
+                            else if (ready != null && page != null) AccountBar(state, ready, page, media, language, openCollections)
                             // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
                             else ScreenHeader(stringResource(R.string.statuses_tab)) {
+                                if (ready != null) CollectionsAction(openCollections)
                                 if (ready != null && ready.sources.size <= 1) { SortAction(state); SelectAction(state) }
                             }
                         }
@@ -268,7 +294,7 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                     if (access.items.isEmpty()) EmptyStatuses(access.apps)
                     else pages.SharedAxisContent(AccountDepth, Modifier.fillMaxSize(), Joined.Top) { page ->
                         // Decided by the page, not live state, so a leaving page never turns into the next one.
-                        if (page == null && access.sources.size > 1) AccountList(state, access, media, language, accountsScroll, bottom)
+                        if (page == null && access.sources.size > 1) AccountList(state, access, media, language, accountsScroll, bottom) { barState.heightOffset = 0f }
                         else StatusGrid(state, media, language, heldWhileLeaving(state.visible), bottom) { barState.heightOffset = 0f }
                     }
                 }
@@ -403,7 +429,26 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
     val checking = state.checkingFacts
     val note = state.showCountNote
     val lead = listOf(chips, checking, note).count { it }
+    val reduced = LocalReducedMotion.current
     val haptics = LocalHapticFeedback.current
+    // The viewer closed on a status out of view: bring its tile in (glide when near, jump when far).
+    val currentEntries by rememberUpdatedState(entries)
+    val currentLead by rememberUpdatedState(lead)
+    LaunchedEffect(state, scroll) {
+        snapshotFlow { state.reveal }.collect { uri ->
+            if (uri == null) return@collect
+            state.reveal = null
+            val at = currentEntries.indexOfFirst { it is GridEntry.Status && (it.item.uri == uri || state.stacks[it.item.uri]?.contains(uri) == true) }
+            if (at < 0) return@collect
+            val target = at + currentLead
+            val info = scroll.layoutInfo
+            val shown = info.visibleItemsInfo.firstOrNull { it.index == target }
+            val whole = shown != null && shown.offset.y >= info.viewportStartOffset && shown.offset.y + shown.size.height <= info.viewportEndOffset
+            if (whole) return@collect
+            val near = kotlin.math.abs(target - scroll.firstVisibleItemIndex) <= info.visibleItemsInfo.size * 2
+            if (near && !reduced) scroll.animateScrollToItem(target) else scroll.scrollToItem(target)
+        }
+    }
     val padding = remember(dock) { GridPadding(dock) }
     BoxWithConstraints(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
         // The cell width as GridCells.Adaptive cuts it, in steps of 32 px so a resize by a pixel never decodes again.
@@ -500,7 +545,7 @@ private fun BoxScope.TimePill(grid: LazyGridState, entries: List<GridEntry>, lea
         Text(sectionLabel(shown.time, language) + stringResource(R.string.separator) + count,
             Modifier.shadow(2.dp, shape).background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .94f), shape)
                 .padding(horizontal = Space.m, vertical = 6.dp),
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -515,6 +560,10 @@ private fun FilterRows(state: StatusesState, language: String) {
         val counts = state.counts
         if (state.showFilters || state.showHideDone || state.showNew) Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
             horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+            // New first: what changed since the last visit is the reason to open the tab, so it never scrolls out of reach.
+            if (state.showNew) Chip(state.newOnly, stringResource(R.string.statuses_new), check = true, count = NezzelFormat.count(counts.new, language),
+                dot = true) { state.newOnly = !state.newOnly }
+            if (state.showNew && state.showFilters) VerticalDivider(Modifier.height(24.dp))
             if (state.showFilters) StatusFilter.entries.forEach { filter ->
                 Chip(state.filter == filter, stringResource(when (filter) {
                     StatusFilter.ALL -> R.string.statuses_filter_all
@@ -527,10 +576,7 @@ private fun FilterRows(state: StatusesState, language: String) {
                 }, language)) { state.filter = filter }
             }
             // Toggles, not more filters: set apart, and ticked while on.
-            if (state.showFilters && (state.showHideDone || state.showNew)) VerticalDivider(Modifier.height(24.dp))
-            // New carries the tiles' new dot, so the chip explains the mark.
-            if (state.showNew) Chip(state.newOnly, stringResource(R.string.statuses_new), check = true, count = NezzelFormat.count(counts.new, language),
-                dot = true) { state.newOnly = !state.newOnly }
+            if (state.showFilters && state.showHideDone) VerticalDivider(Modifier.height(24.dp))
             if (state.showHideDone) Chip(state.hideDone, stringResource(R.string.statuses_hide_done), check = true) { state.hideDone = !state.hideDone }
         }
         AnimatedVisibility(state.showVideoFilters,
@@ -616,7 +662,7 @@ private fun sectionLabel(time: SectionTime, language: String): String = when (ti
     SectionTime.Unknown -> stringResource(R.string.statuses_time_unknown)
 }
 
-/** A section's time and count; in select mode, Select all / Clear for just this section. */
+/** A section's time and count. Select all lives in the bar only: one place for it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SectionHeader(section: StatusSection, statuses: Int, state: StatusesState, language: String, modifier: Modifier) {
@@ -629,26 +675,10 @@ private fun SectionHeader(section: StatusSection, statuses: Int, state: Statuses
             Text(label, style = MaterialTheme.typography.titleSmall)
             Text(count, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (state.selecting && state.sectionCanSelect(section.items)) {
-            val text = stringResource(if (state.sectionSelected(section.items)) R.string.statuses_clear_selection else R.string.statuses_select_all)
-            val description = text + stringResource(R.string.separator) + label
-            // 48dp to touch, but laid out 8dp shorter so select mode never makes the 40dp header taller.
-            TextButton(onClick = { state.toggleSection(section.items) },
-                modifier = Modifier.offset(x = 12.dp).overhang(48.dp - HEADER_HEIGHT).minimumInteractiveComponentSize()
-                    .semantics { contentDescription = description }) { Text(text) }
-        }
     }
 }
 
 private val HEADER_HEIGHT = 40.dp
-
-/** Reports [extra] less height than measured (centred): the touch area reaches past the row without growing it. */
-private fun Modifier.overhang(extra: Dp) = layout { measurable, constraints ->
-    val cut = extra.roundToPx()
-    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
-    val height = (placeable.height - cut).coerceAtLeast(0)
-    layout(placeable.width, height) { placeable.place(0, (height - placeable.height) / 2) }
-}
 
 /** Where the statuses new since the last visit end. */
 @Composable
@@ -756,8 +786,8 @@ private fun AppIcon(packageName: String, media: StatusMedia, size: Dp) {
 /** The tab's first screen with several accounts: one open section each (icon, counts, newest few statuses); space alone separates them. */
 @Composable
 private fun AccountList(state: StatusesState, access: StatusAccess.Ready, media: StatusMedia, language: String, scroll: LazyListState,
-                        dock: PaddingValues?) {
-    ScrollOnTabReselect { scroll.scrollToItem(0) }
+                        dock: PaddingValues?, onTop: () -> Unit) {
+    ScrollOnTabReselect { onTop(); scroll.scrollToItem(0) }
     LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = Space.l +
         (dock?.calculateBottomPadding() ?: 0.dp))) {
         items(state.accounts, key = { "${it.source.packageName}/${it.source.accountIndex}" }, contentType = { "account" }) { summary ->
@@ -823,7 +853,8 @@ private fun PreviewThumb(item: StatusItem, media: StatusMedia, more: Int?, langu
 /** Inside one account: back to the cards, the app's icon and name, and how many statuses (and new ones) it holds. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AccountBar(state: StatusesState, access: StatusAccess.Ready, source: StatusSource, media: StatusMedia, language: String) {
+private fun AccountBar(state: StatusesState, access: StatusAccess.Ready, source: StatusSource, media: StatusMedia, language: String,
+                       onCollections: () -> Unit) {
     // The dot stays with the app name when the title wraps.
     val title = listOfNotNull(appLabel(source, access, language), accountNumber(source, access, language))
         .joinToString(stringResource(R.string.separator).replaceFirst(' ', '\u00A0'))
@@ -844,8 +875,17 @@ private fun AccountBar(state: StatusesState, access: StatusAccess.Ready, source:
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
+        CollectionsAction(onCollections)
         SortAction(state)
         SelectAction(state)
+    }
+}
+
+/** Into the saved collections: an icon in the bar, named for TalkBack. */
+@Composable
+private fun CollectionsAction(onOpen: () -> Unit) {
+    IconButton(onClick = onOpen, modifier = Modifier.size(48.dp)) {
+        Icon(painterResource(R.drawable.ic_ms_folder), stringResource(R.string.collections_open))
     }
 }
 
@@ -882,10 +922,16 @@ private fun SelectAction(state: StatusesState) {
     if (state.canSelect) TextButton(onClick = if (selectNew) state::selectNew else state::enterSelect, modifier = Modifier.heightIn(min = 48.dp)) {
         Text(stringResource(if (selectNew) R.string.statuses_select_new else R.string.statuses_select))
     }
+    // Choices that leave nothing hide Select for a moment: its place stays, so Sort doesn't jump to the edge and back.
+    else if (state.filteredEmpty) TextButton(onClick = {}, enabled = false, modifier = Modifier.heightIn(min = 48.dp)
+        .graphicsLayer { alpha = 0f }.clearAndSetSemantics { }) { Text(stringResource(R.string.statuses_select)) }
 }
 
 @Composable
 private fun Chip(selected: Boolean, label: String, check: Boolean = false, count: String? = null, dot: Boolean = false, onClick: () -> Unit) {
+    // A chosen chip off the end of the scrolling row (large text, Arabic) comes into view.
+    val bring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    LaunchedEffect(selected) { if (selected) bring.bringIntoView() }
     FilterChip(selected, onClick, label = {
         // One line at any text size: the row scrolls instead of a chip wrapping. The count is its own text, so digits
         // never mix into the word's direction.
@@ -895,7 +941,7 @@ private fun Chip(selected: Boolean, label: String, check: Boolean = false, count
         }
     },
         leadingIcon = if (check && selected) { { Icon(Icons.Default.Check, null, Modifier.size(FilterChipDefaults.IconSize)) } }
-            else if (dot) { { Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary)) } } else null, modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 40.dp), shape = CircleShape,
+            else if (dot) { { Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary)) } } else null, modifier = Modifier.bringIntoViewRequester(bring).minimumInteractiveComponentSize().heightIn(min = 40.dp), shape = CircleShape,
         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer))
 }
@@ -908,6 +954,7 @@ private fun rememberDuration(item: StatusItem, media: StatusMedia): Long? =
 @Composable
 private fun describe(item: StatusItem, duration: Long?, saving: Boolean, copies: Int, language: String): String = listOfNotNull(
     stringResource(if (item.isVideo) R.string.statuses_video else R.string.statuses_photo),
+    stringResource(R.string.statuses_kept).takeIf { item.archived },
     duration?.let { NezzelFormat.isolate(NezzelFormat.durationMillis(it)) },
     if (copies > 1) pluralStringResource(R.plurals.statuses_copies_n, copies, NezzelFormat.count(copies, language)) else null,
     stringResource(R.string.statuses_saved).takeIf { item.saved },
@@ -981,6 +1028,10 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, language: String, t
             if (item.isNew && !selecting) Box(Modifier.align(Alignment.TopStart).padding(Space.s).size(14.dp).clip(CircleShape)
                 .background(Color.Black.copy(alpha = .5f)).padding(1.5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary))
             if (selecting && pickable) SelectCircle(selected, Modifier.align(Alignment.TopEnd).padding(Space.xs))
+            // Kept by the archive after WhatsApp deleted it: a small word on the top-start corner (never new, so no dot there).
+            if (item.archived) TileLabel(Modifier.align(Alignment.TopStart).testTag("status-kept")) {
+                Text(stringResource(R.string.statuses_kept), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
             // Copies above the duration, so neither reaches the Save corner on a narrow tile.
             if (copies > 1 || duration != null) Column(Modifier.align(Alignment.BottomStart)) {
                 if (copies > 1) TileLabel(Modifier.testTag("status-copies")) {
@@ -1040,7 +1091,7 @@ private fun SelectCircle(selected: Boolean, modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelectionBar(state: StatusesState, language: String) {
+private fun SelectionBar(state: StatusesState, language: String, onAddToCollection: () -> Unit) {
     // Picked ones that are copying now still count as picked.
     val count = state.selection.size
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -1049,12 +1100,15 @@ private fun SelectionBar(state: StatusesState, language: String) {
             IconButton(onClick = state::exitSelect, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.Close, stringResource(R.string.saved_selection_close)) }
             Text(pluralStringResource(R.plurals.statuses_selected, count, NezzelFormat.count(count, language)),
                 Modifier.weight(1f).padding(vertical = Space.s).semantics { heading(); liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Select all covers what is shown here: this account and filter, not saved yet.
             if (state.allSelected) TextButton(onClick = state::clearSelection, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.statuses_clear_selection))
             } else if (state.canSelect) TextButton(onClick = state::selectAll, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.statuses_select_all))
+            }
+            IconButton(onClick = onAddToCollection, enabled = state.selectedItems.isNotEmpty(), modifier = Modifier.size(48.dp)) {
+                Icon(painterResource(R.drawable.ic_ms_folder), stringResource(R.string.collections_add_title))
             }
         }
     }
@@ -1097,16 +1151,20 @@ private fun SaveBar(state: StatusesState, language: String) {
 private fun StatusViewer(state: StatusesState, opened: StatusItem, media: StatusMedia, language: String) {
     val context = LocalContext.current
     val items = state.previewItems
-    val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType) } }
+    val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType, timeMillis = it.lastModifiedMillis) } }
     val start = remember(opened.uri, pages.any { it.uri == opened.uri }) { viewerStart(pages, opened.uri) }
     val pictures = remember(media, items) {
         val byUri = items.associateBy { it.uri }
         MediaPictures { uri, _, size -> byUri[uri]?.let { media.thumbnail(it, size) } }
     }
+    // A kept copy is a file in app storage that other apps can't open: Share and Open with do nothing for it.
     fun launch(intent: Intent) = try { context.startActivity(intent) } catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
+        catch (_: android.os.FileUriExposedException) { }
+    val confirm = dev.ahmed.savlino.viewer.rememberViewerConfirm()
     CompositionLocalProvider(LocalMediaPictures provides pictures) {
         MediaViewer(pages, start, language, onClose = state::closePreview,
-            onShare = { launch(ViewerIntents.share(it)) }, onOpenWith = { launch(ViewerIntents.openWith(it)) }) { page ->
+            onShare = { launch(ViewerIntents.share(it)) }, onOpenWith = { launch(ViewerIntents.openWith(it)) },
+            onPageClosed = { index -> items.getOrNull(index)?.let { state.reveal = it.uri } }) { page ->
             val item = items.firstOrNull { it.uri == page.uri } ?: return@MediaViewer
             // Shown in the viewer: done from now on.
             LaunchedEffect(item.uri) { state.markDone(item) }
@@ -1134,7 +1192,7 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
                         overflow = TextOverflow.Ellipsis, style = LocalTextStyle.current.copy(lineBreak = LineBreak.Heading))
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(ButtonDefaults.IconSize))
                 }
-            } else TextButton(onClick = { state.save(listOf(item)) }, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp),
+            } else TextButton(onClick = { confirm(); state.save(listOf(item)) }, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp),
                 colors = ButtonDefaults.textButtonColors(contentColor = Color.White, disabledContentColor = Color.White.copy(alpha = .8f))) {
                 if (saving) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = LocalContentColor.current)

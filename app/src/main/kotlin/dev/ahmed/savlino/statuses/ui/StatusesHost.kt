@@ -33,11 +33,11 @@ class StatusesHost(handle: SavedStateHandle) : ViewModel() {
     }
 
     fun state(library: StatusLibrary?, visits: StatusVisits? = null, facts: StatusFactsReader? = null,
-              duplicates: StatusDuplicateFinder? = null): StatusesState = state ?: run {
+              duplicates: StatusDuplicateFinder? = null, archive: KeptStatuses? = null): StatusesState = state ?: run {
         val opened = restored?.getString(ACCOUNT)?.split('/', limit = 2)?.let { (index, pkg) ->
             index.toIntOrNull()?.let { StatusSource(pkg, it) }
         }
-        StatusesState(library, viewModelScope, opened, visits, facts, duplicates).apply {
+        StatusesState(library, viewModelScope, opened, visits, facts, duplicates, archive).apply {
             restored?.getString(FILTER)?.let { name -> StatusFilter.entries.firstOrNull { it.name == name } }?.let { filter = it }
             restored?.getString(VIDEO_FILTER)?.let { name -> VideoFilter.entries.firstOrNull { it.name == name } }?.let { videoFilter = it }
             restored?.getString(SORT)?.let { name -> StatusSort.entries.firstOrNull { it.name == name } }?.let { sort = it }
@@ -61,8 +61,10 @@ fun rememberStatusesState(library: StatusLibrary?): StatusesState {
     val context = androidx.compose.ui.platform.LocalContext.current
     val facts = LocalStatusFacts.current
     val duplicates = LocalStatusDuplicates.current
+    val kept = LocalKeptStatuses.current
     return remember(host, library) {
         host.state(library, library?.let { dev.ahmed.savlino.locale.AppPreferences(context).statusVisits },
-            library?.let { facts ?: SystemStatusFacts(context) }, library?.let { duplicates ?: SystemStatusDuplicates(context) })
+            library?.let { facts ?: SystemStatusFacts(context) }, library?.let { duplicates ?: SystemStatusDuplicates(context) },
+            library?.let { kept ?: (context.applicationContext as? dev.ahmed.savlino.jobs.NezzelApplication)?.statusArchive })
     }
 }

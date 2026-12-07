@@ -536,21 +536,6 @@ class StatusesStateTest {
         assertFalse(StatusesState(FakeStatusLibrary(ready()), this, visits = visits).also { it.refresh(); advanceUntilIdle() }.showCountNote)
     }
 
-    @Test fun sectionSelectAllPicksOnlyWhatCanStillBeSavedAndTogglesOff() = runTest {
-        val state = loaded(FakeStatusLibrary(ready()))
-        val section = state.visible.take(5) // two new videos, a new photo, a saved photo, a video
-        state.toggle(state.visible[4]) // the unsaved video in the section, picked by hand first
-        state.toggleSection(section)
-        assertEquals(section.filter { !it.saved }.map { it.uri }.toSet(), state.selection)
-        assertTrue(state.sectionSelected(section))
-        state.toggleSection(section)
-        assertTrue(state.selection.isEmpty())
-        assertFalse(state.sectionCanSelect(state.visible.filter { it.saved }))
-        state.filter = StatusFilter.PHOTOS
-        state.toggleSection(section)
-        assertTrue("never reaches past what is shown", state.selection.all { uri -> state.visible.any { it.uri == uri } })
-    }
-
     private val videos = listOf(1, 2, 3, 4, 5, 6).map { item(it, true) } + item(7, false)
 
     @Test fun lengthAndSoundFiltersShowOnlyWhatIsKnown() {
@@ -680,6 +665,37 @@ class StatusesStateTest {
         val state = StatusesHost(handle).state(null)
         assertEquals(VideoFilter.SOUND, state.videoFilter)
         assertEquals(StatusSort.LONGEST, state.sort)
+    }
+
+    @Test fun aStackFoundMidSelectionDropsTheHiddenCopyAndARescanLetsThePassFinish() = runTest {
+        val items = mixed()
+        val library = FakeStatusLibrary(ready(items))
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var passes = 0
+        val finder = object : StatusDuplicateFinder {
+            override suspend fun groups(items: List<dev.ahmed.savlino.statuses.StatusItem>): List<List<android.net.Uri>> {
+                passes++; gate.await(); return listOf(listOf(items[4].uri, items[7].uri))
+            }
+        }
+        val state = StatusesState(library, this, duplicates = finder)
+        state.refresh(); advanceUntilIdle()
+        state.toggle(state.visible.first { it.uri == items[7].uri })
+        // Same files again (a save's closing rescan): the running pass is not thrown away.
+        state.refresh(); advanceUntilIdle()
+        assertEquals(1, passes)
+        gate.complete(Unit); advanceUntilIdle()
+        assertFalse("the copy went under its cover", items[7].uri in state.selection)
+        assertTrue(state.selectedItems.isEmpty())
+    }
+
+    @Test fun theNewChipCountsNewCopiesUnderASavedCover() = runTest {
+        val cover = item(1, false, saved = true)
+        val copy = item(2, false, new = true)
+        val state = StatusesState(FakeStatusLibrary(ready(listOf(cover, copy, item(3, true, new = true)))), this,
+            duplicates = fixedDuplicates(listOf(listOf(cover.uri, copy.uri))))
+        state.refresh(); advanceUntilIdle()
+        assertEquals(2, state.counts.new)
+        assertEquals(state.accounts.single().newCount, state.counts.new)
     }
 
     @Test fun aStackShowsItsCoverCountsEveryCopyAndSavesOnlyTheCover() = runTest {

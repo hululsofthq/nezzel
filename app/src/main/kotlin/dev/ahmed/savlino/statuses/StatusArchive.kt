@@ -33,7 +33,8 @@ class StatusArchive(
     private val settings: () -> ArchiveSettings,
     private val deviceFreeBytes: () -> Long = { runCatching { android.os.StatFs(root.apply { mkdirs() }.absolutePath).availableBytes }.getOrDefault(0L) },
     private val now: () -> Long = System::currentTimeMillis,
-) {
+) : dev.ahmed.savlino.statuses.ui.KeptStatuses {
+    override val on: Boolean get() = runCatching { settings().enabled }.getOrDefault(false)
     private val lock = Any()
     private val copyLock = Mutex()
     /** Bumped by [clear]: a copy that started before it never lands. */
@@ -47,7 +48,7 @@ class StatusArchive(
      * by the cap is not re-copied on the next scan. Skips everything when off, on low device space, or for items past the keep window.
      * Turning off or [clear] during a batch stops it. Returns files added.
      */
-    suspend fun copy(items: List<StatusItem>): Int = copyLock.withLock {
+    override suspend fun copy(items: List<StatusItem>): Int = copyLock.withLock {
         var added = 0
         try {
             for (item in items.sortedByDescending { it.lastModifiedMillis ?: Long.MAX_VALUE }) {
@@ -138,7 +139,7 @@ class StatusArchive(
     }.getOrDefault(emptyList())
 
     /** What the tab appends under the live items: archived items whose live twin is gone (WhatsApp deleted it), newest first. */
-    fun gone(live: List<StatusItem>): List<StatusItem> {
+    override fun gone(live: List<StatusItem>): List<StatusItem> {
         val twins = runCatching { live.mapTo(hashSetOf()) { fileFor(it).toURI() } }.getOrDefault(hashSetOf())
         return list().filter { File(it.uri.path.orEmpty()).toURI() !in twins }
     }

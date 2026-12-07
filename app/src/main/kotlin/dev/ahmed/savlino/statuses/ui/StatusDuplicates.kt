@@ -40,8 +40,9 @@ class SystemStatusDuplicates(context: Context) : StatusDuplicateFinder {
             byId[id] = item
             StatusRef(id, item.uri, item.isVideo, item.sizeBytes, item.lastModifiedMillis)
         }
-        // One pass over every account keeps one cache for all; a copy only stacks with copies of its own account.
-        dedupe.group(refs).flatMap { group ->
+        // One pass over every account keeps one cache for all; a copy only stacks with copies of its own account, grouped
+        // per account so a near copy in another account never pulls a status away from its own twin.
+        dedupe.group(refs) { id -> byId[id]?.source }.flatMap { group ->
             group.memberIds.mapNotNull(byId::get).groupBy { it.source }.values.filter { it.size > 1 }.map { members -> members.map { it.uri } }
         }
     }
