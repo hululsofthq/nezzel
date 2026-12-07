@@ -54,15 +54,24 @@ internal fun rememberEntryTitle(uri: Uri): String {
 
 /** The file's cover at [size], decoded off the main thread at that size; a music note on a quiet tile without one. */
 @Composable
-internal fun EntryCover(uri: Uri, size: Dp, corner: Dp, modifier: Modifier = Modifier) {
+internal fun EntryCover(uri: Uri, size: Dp, corner: Dp, modifier: Modifier = Modifier, playlist: Boolean = false) {
     val library = LocalListenLibrary.current
     val kind = remember(uri, library) { if (library.find(uri)?.kind == SavedMediaKind.VIDEO) ThumbnailKind.VIDEO else ThumbnailKind.AUDIO }
     val px = with(LocalDensity.current) { size.roundToPx() }
     val cover = rememberMediaThumbnail(uri, kind, px * 2)
-    Surface(modifier.size(size), shape = RoundedCornerShape(corner), color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer) {
-        cover?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            ?: Box(contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_music), null, Modifier.size(size * .45f)) }
+    PlainCover(size, corner, modifier, playlist, cover)
+}
+
+/** A cover's tile: [picture] when there is one, else a glyph (a music note; for a [playlist], a teal tile with a list and a note). */
+@Composable
+internal fun PlainCover(size: Dp, corner: Dp, modifier: Modifier = Modifier, playlist: Boolean = false, picture: android.graphics.Bitmap? = null) {
+    Surface(modifier.size(size), shape = RoundedCornerShape(corner),
+        color = if (playlist) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = if (playlist) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer) {
+        if (picture != null) Image(picture.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Box(contentAlignment = Alignment.Center) {
+            Icon(painterResource(if (playlist) R.drawable.ic_queue_music else R.drawable.ic_music), null, Modifier.size(size * .45f))
+        }
     }
 }
 

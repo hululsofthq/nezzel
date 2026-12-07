@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pls_title">Playlists</string>
+    <plurals name="pls_count">
+        <item quantity="one">%1$s playlist</item>
+        <item quantity="many">%1$s playlists</item>
+        <item quantity="other">%1$s playlists</item>
+    </plurals>
+    <string name="pls_save_to">Ajouter à une playlist</string>
+    <string name="pls_save_queue">Garder en playlist</string>
+    <string name="pls_new">Nouvelle playlist</string>
+    <string name="pls_name">Nom de la playlist</string>
+    <string name="pls_name_taken">Vous avez déjà une playlist à ce nom</string>
+    <string name="pls_create">Créer</string>
+    <string name="pls_done">OK</string>
+    <string name="pls_recent">Récentes</string>
+    <string name="pls_saved_to">Ajouté à %1$s</string>
+    <plurals name="pls_saved_to_many">
+        <item quantity="one">Ajouté à %1$s playlist</item>
+        <item quantity="many">Ajouté à %1$s playlists</item>
+        <item quantity="other">Ajouté à %1$s playlists</item>
+    </plurals>
+    <string name="pls_removed_from">Retiré de %1$s</string>
+    <plurals name="pls_removed_from_many">
+        <item quantity="one">Retiré de %1$s playlist</item>
+        <item quantity="many">Retiré de %1$s playlists</item>
+        <item quantity="other">Retiré de %1$s playlists</item>
+    </plurals>
+    <string name="pls_change">Modifier</string>
+    <string name="pls_full">Une playlist contient %1$s titres au plus</string>
+    <string name="pls_failed">Enregistrement impossible. Réessayez</string>
+    <string name="pls_none_title">Pas encore de playlist</string>
+    <string name="pls_none_body">Regroupez ce que vous aimez écouter, comme « Pour s\'endormir »</string>
+    <string name="pls_empty_title">Cette playlist est vide</string>
+    <string name="pls_empty_body">Ajoutez-y des titres depuis Téléchargements, avec « Ajouter à une playlist »</string>
+    <string name="pls_go_downloads">Aller aux téléchargements</string>
+    <string name="pls_rename">Renommer</string>
+    <string name="pls_rename_title">Renommer la playlist</string>
+    <string name="pls_save">Enregistrer</string>
+    <string name="pls_delete">Supprimer la playlist</string>
+    <string name="pls_delete_title">Supprimer « %1$s » ?</string>
+    <string name="pls_delete_body">Seule la playlist disparaît. Vos fichiers restent sur le téléphone</string>
+    <string name="pls_delete_confirm">Supprimer</string>
+    <string name="pls_remove">Retirer de la playlist</string>
+    <string name="pls_more">Plus d\'options</string>
+    <string name="pls_open">Ouvrir %1$s</string>
+    <string name="pls_pick_none">Vous n\'avez pas encore de playlist</string>
+    <string name="pls_saved_but_full">Ajouté à %1$s. %2$s est pleine</string>
+    <plurals name="pls_saved_many_but_full">
+        <item quantity="one">Ajouté à %1$s playlist. %2$s est pleine</item>
+        <item quantity="many">Ajouté à %1$s playlists. %2$s est pleine</item>
+        <item quantity="other">Ajouté à %1$s playlists. %2$s est pleine</item>
+    </plurals>
+</resources>

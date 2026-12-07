@@ -108,7 +108,7 @@ class ListenState(
         if (edit.result == QueueResult.OK) show(ListenMessage.CLEARED) { queue.restore(edit) }
     }
 
-    fun move(id: QueueEntryId, before: QueueEntryId?) = scope.launch { queue.move(id, before) }
+    fun move(id: QueueEntryId, before: QueueEntryId?, done: (Boolean) -> Unit = {}) = scope.launch { done(queue.move(id, before) == QueueResult.OK) }
 
     fun toggle() = scope.launch {
         if (queue.state.value.playWhenReady) queue.pause()
@@ -161,13 +161,16 @@ class ListenState(
 
     /** One message at a time: a new one replaces the old, whose Undo is then gone (the edit stays). */
     private fun show(kind: ListenMessage, undo: (suspend () -> Unit)?) {
-        val text = words(kind) ?: return
+        say(words(kind) ?: return, undo?.let { undoLabel() }, undo)
+    }
+
+    /** Another screen's message (the playlists') on the same bar, one at a time with the queue's own. */
+    internal fun say(text: String, action: String?, onAction: (suspend () -> Unit)?) {
         message?.cancel()
         message = scope.launch {
-            val action = undo?.let { undoLabel() }
             val result = snackbar.showSnackbar(text, action, withDismissAction = false,
                 duration = if (action != null) SnackbarDuration.Long else SnackbarDuration.Short)
-            if (result == SnackbarResult.ActionPerformed) undo?.invoke()
+            if (result == SnackbarResult.ActionPerformed) onAction?.invoke()
         }
     }
 

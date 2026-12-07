@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pls_title">قوائم التشغيل</string>
+    <plurals name="pls_count">
+        <item quantity="zero">لا قوائم</item>
+        <item quantity="one">قائمة واحدة</item>
+        <item quantity="two">قائمتان</item>
+        <item quantity="few">%1$s قوائم</item>
+        <item quantity="many">%1$s قائمة</item>
+        <item quantity="other">%1$s قائمة</item>
+    </plurals>
+    <string name="pls_save_to">احفظ في قائمة تشغيل</string>
+    <string name="pls_save_queue">حفظ كقائمة</string>
+    <string name="pls_new">قائمة جديدة</string>
+    <string name="pls_name">اسم القائمة</string>
+    <string name="pls_name_taken">هذا الاسم مستعمل</string>
+    <string name="pls_create">إنشاء</string>
+    <string name="pls_done">تم</string>
+    <string name="pls_recent">الأحدث</string>
+    <string name="pls_saved_to">حُفظ في «%1$s»</string>
+    <plurals name="pls_saved_to_many">
+        <item quantity="zero">لم يُحفظ في أي قائمة</item>
+        <item quantity="one">حُفظ في قائمة واحدة</item>
+        <item quantity="two">حُفظ في قائمتين</item>
+        <item quantity="few">حُفظ في %1$s قوائم</item>
+        <item quantity="many">حُفظ في %1$s قائمة</item>
+        <item quantity="other">حُفظ في %1$s قائمة</item>
+    </plurals>
+    <string name="pls_removed_from">أُزيل من «%1$s»</string>
+    <plurals name="pls_removed_from_many">
+        <item quantity="zero">لم يُزل من أي قائمة</item>
+        <item quantity="one">أُزيل من قائمة واحدة</item>
+        <item quantity="two">أُزيل من قائمتين</item>
+        <item quantity="few">أُزيل من %1$s قوائم</item>
+        <item quantity="many">أُزيل من %1$s قائمة</item>
+        <item quantity="other">أُزيل من %1$s قائمة</item>
+    </plurals>
+    <string name="pls_change">تغيير</string>
+    <string name="pls_full">تتسع القائمة لـ %1$s ملف</string>
+    <string name="pls_failed">تعذّر الحفظ، حاول مرة أخرى</string>
+    <string name="pls_none_title">لا قوائم بعد</string>
+    <string name="pls_none_body">اجمع ما تحب سماعه في مكان واحد، مثل «قبل النوم»</string>
+    <string name="pls_empty_title">هذه القائمة فارغة</string>
+    <string name="pls_empty_body">أضِف إليها من التنزيلات عبر «احفظ في قائمة تشغيل»</string>
+    <string name="pls_go_downloads">إلى التنزيلات</string>
+    <string name="pls_rename">إعادة التسمية</string>
+    <string name="pls_rename_title">إعادة تسمية القائمة</string>
+    <string name="pls_save">حفظ</string>
+    <string name="pls_delete">حذف القائمة</string>
+    <string name="pls_delete_title">حذف «%1$s»؟</string>
+    <string name="pls_delete_body">تُحذف القائمة فقط، وتبقى الملفات على هاتفك</string>
+    <string name="pls_delete_confirm">حذف</string>
+    <string name="pls_remove">إزالة من القائمة</string>
+    <string name="pls_more">خيارات أخرى</string>
+    <string name="pls_open">افتح %1$s</string>
+    <string name="pls_pick_none">ليست لديك قوائم بعد</string>
+    <string name="pls_saved_but_full">حُفظ في «%1$s»، لكن «%2$s» ممتلئة</string>
+    <plurals name="pls_saved_many_but_full">
+        <item quantity="zero">لم يُحفظ، «%2$s» ممتلئة</item>
+        <item quantity="one">حُفظ في قائمة واحدة، لكن «%2$s» ممتلئة</item>
+        <item quantity="two">حُفظ في قائمتين، لكن «%2$s» ممتلئة</item>
+        <item quantity="few">حُفظ في %1$s قوائم، لكن «%2$s» ممتلئة</item>
+        <item quantity="many">حُفظ في %1$s قائمة، لكن «%2$s» ممتلئة</item>
+        <item quantity="other">حُفظ في %1$s قائمة، لكن «%2$s» ممتلئة</item>
+    </plurals>
+</resources>

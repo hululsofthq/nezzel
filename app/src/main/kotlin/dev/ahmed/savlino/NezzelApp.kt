@@ -321,6 +321,7 @@ fun NezzelApp(
         val store = links.downloads?.artwork; { id -> store?.load(id) }
     }
     val listen = rememberListen(language)
+    val playlistsState = rememberPlaylists(listen, language)
     val listenLibrary = remember(library.media) {
         val byUri = library.media.associateBy { it.uri }
         dev.ahmed.savlino.listen.ListenLibrary { byUri[it] }
@@ -328,6 +329,7 @@ fun NezzelApp(
     CompositionLocalProvider(LocalReducedMotion provides reduced, LocalOffline provides rememberOffline(),
         dev.ahmed.savlino.downloads.LocalHot provides dev.ahmed.savlino.downloads.rememberHot(), LocalJobArtwork provides artwork,
         dev.ahmed.savlino.sharing.LocalFileSharer provides sharer, dev.ahmed.savlino.listen.LocalListen provides listen,
+        dev.ahmed.savlino.listen.LocalPlaylists provides playlistsState,
         dev.ahmed.savlino.listen.LocalListenLibrary provides listenLibrary) {
     Surface(Modifier.fillMaxSize().focusable(), color = MaterialTheme.colorScheme.surface) {
         // Fully drawn once the saved list is known (loaded or failed): Home shows its real content, not a placeholder.
@@ -422,6 +424,33 @@ private fun rememberListen(language: String): dev.ahmed.savlino.listen.ListenSta
     }.also { listen ->
         // Sound started another way (headset button, notification) while the bar was closed: it comes back.
         LaunchedEffect(listen) { listen.state.collect { if (it.isPlaying) listen.playing() } }
+    }
+}
+
+/** The playlists' side, one per window; its messages share the queue's bar and read in the app's language. */
+@Composable
+private fun rememberPlaylists(listen: dev.ahmed.savlino.listen.ListenState, language: String): dev.ahmed.savlino.listen.PlaylistsState {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentLanguage by rememberUpdatedState(language)
+    return remember(context, listen) {
+        fun count(value: Int) = dev.ahmed.savlino.locale.NezzelFormat.count(value, currentLanguage)
+        fun name(value: String) = dev.ahmed.savlino.locale.NezzelFormat.isolate(value)
+        dev.ahmed.savlino.listen.PlaylistsState(dev.ahmed.savlino.playback.PlaybackEnvironment.get(context).playlists, listen, scope, words = { message ->
+            when (message) {
+                is dev.ahmed.savlino.listen.PlaylistMessage.SavedTo -> context.getString(R.string.pls_saved_to, name(message.name))
+                is dev.ahmed.savlino.listen.PlaylistMessage.SavedToMany ->
+                    context.resources.getQuantityString(R.plurals.pls_saved_to_many, message.count, count(message.count))
+                is dev.ahmed.savlino.listen.PlaylistMessage.RemovedFrom -> context.getString(R.string.pls_removed_from, name(message.name))
+                is dev.ahmed.savlino.listen.PlaylistMessage.RemovedFromMany ->
+                    context.resources.getQuantityString(R.plurals.pls_removed_from_many, message.count, count(message.count))
+                is dev.ahmed.savlino.listen.PlaylistMessage.SavedButFull -> message.saved.singleOrNull()
+                    ?.let { context.getString(R.string.pls_saved_but_full, name(it), name(message.full)) }
+                    ?: context.resources.getQuantityString(R.plurals.pls_saved_many_but_full, message.saved.size, count(message.saved.size), name(message.full))
+                dev.ahmed.savlino.listen.PlaylistMessage.Full -> context.getString(R.string.pls_full, count(500))
+                dev.ahmed.savlino.listen.PlaylistMessage.Failed -> context.getString(R.string.pls_failed)
+            }
+        }, changeLabel = { context.getString(R.string.pls_change) }, undoLabel = { context.getString(R.string.listen_undo) })
     }
 }
 

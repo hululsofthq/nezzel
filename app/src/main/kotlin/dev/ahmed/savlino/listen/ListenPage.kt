@@ -98,7 +98,7 @@ fun ListenPage(language: String, onEmpty: () -> Unit, onCollapse: () -> Unit, mo
             }
         })
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            ListenTopBar(onCollapse, if (watch != null && watch == entry.uri) onWatch else null)
+            ListenTopBar(onCollapse, if (watch != null && watch == entry.uri) onWatch else null) { SaveToPlaylistButton(entry.uri, Color.White) }
             Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Space.xl),
                 verticalArrangement = Arrangement.spacedBy(Space.l, Alignment.CenterVertically)) {
                 // The artwork is the page's hero: a square as wide as the page, shrinking only when the screen is short.
@@ -125,7 +125,7 @@ fun ListenPage(language: String, onEmpty: () -> Unit, onCollapse: () -> Unit, mo
 
 /** Minimize (back to the mini player, the sound goes on) and, while the queue plays this page's video, Watch. */
 @Composable
-private fun ListenTopBar(onCollapse: () -> Unit, onWatch: (() -> Unit)?) {
+private fun ListenTopBar(onCollapse: () -> Unit, onWatch: (() -> Unit)?, save: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = Space.xs), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         IconButton(onCollapse, Modifier.size(48.dp), colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White)) {
@@ -141,6 +141,7 @@ private fun ListenTopBar(onCollapse: () -> Unit, onWatch: (() -> Unit)?) {
                 }
             }
         }
+        save()
     }
 }
 
