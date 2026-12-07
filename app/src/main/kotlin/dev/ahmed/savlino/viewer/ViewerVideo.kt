@@ -78,7 +78,7 @@ import dev.ahmed.savlino.ui.theme.Space
 import dev.ahmed.savlino.ui.theme.easeOut
 import dev.ahmed.savlino.usage.UsageKeys
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -127,6 +127,11 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
     var showResume by remember(item.uri, resumedAt) { mutableStateOf(resumedAt > 0) }
     val exploring = rememberTouchExploration()
     val volume = rememberVolumeLevel()
+    // Listen: the same video goes on as sound only, in the queue, from this second; the page closes into the mini player.
+    val listen = dev.ahmed.savlino.listen.LocalListen.current
+    val listenScope = rememberCoroutineScope()
+    val listenContext = LocalContext.current
+    var listenBusy by remember(item.uri) { mutableStateOf(false) }
     LaunchedEffect(item.uri, resumedAt) { if (resumedAt > 0) { delay(6_000); showResume = false } }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(current, lifecycle) { if (current) owner.foreground(lifecycle.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -397,6 +402,22 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
                         SpeedMenu(menuSpeed, player != null, controls, colors, language, direction, Modifier.align(Alignment.CenterStart), ::chooseSpeed)
                         if (landscape) resume(Modifier.align(Alignment.Center).padding(horizontal = 112.dp))
                         Row(Modifier.align(Alignment.CenterEnd)) {
+                            if (listen != null && !item.isAudio && item.resumePolicy == dev.ahmed.savlino.playback.ResumePolicy.SAVED)
+                                ListenButton(listenBusy) {
+                                    controls.touched()
+                                    listenBusy = true
+                                    listenScope.launch {
+                                        val result = owner.listenToCurrentVideo()
+                                        listenBusy = false
+                                        when (result) {
+                                            dev.ahmed.savlino.playback.QueueResult.OK -> { listen.listened(); onClose() }
+                                            dev.ahmed.savlino.playback.QueueResult.STALE_ENTRY -> Unit
+                                            else -> android.widget.Toast.makeText(listenContext, listenContext.getString(
+                                                if (result == dev.ahmed.savlino.playback.QueueResult.NO_AUDIO) R.string.listen_no_sound
+                                                else R.string.listen_failed), android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
                             VolumeButton(muted, true, volume, controls) { muted = it; controls.touched() }
                             if (wide || fullscreen) IconButton(onClick = { controls.touched(); onFullscreen(!fullscreen) }, Modifier.size(48.dp)) {
                                 Icon(if (fullscreen) FullscreenExitIcon else FullscreenIcon,
@@ -413,6 +434,17 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
             enter = fadeIn(easeOut(reduced, 120)), exit = fadeOut(easeOut(reduced, 240))) { BoostPill(language) }
     }
 }
+
+/** Listen (headphones): hands the video to the queue as sound only. */
+@Composable
+private fun ListenButton(busy: Boolean, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(48.dp).testTag(LISTEN_BUTTON_TAG), enabled = !busy) {
+        Icon(painterResource(R.drawable.ic_headphones), stringResource(R.string.listen_listen_description))
+    }
+}
+
+/** The viewer's Listen button, for tests. */
+internal const val LISTEN_BUTTON_TAG = "viewer_listen"
 
 /** The music page's cover, for tests. */
 internal const val AUDIO_COVER_TAG = "audio_cover"

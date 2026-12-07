@@ -121,6 +121,8 @@ class ViewerHostState internal constructor(collapsed: Boolean) {
     internal val faded by derivedStateOf { MiniPlayerLayout.content(progress) <= 0f }
     internal val collapsed by derivedStateOf { progress >= 1f }
     internal val canCollapse get() = mini != null && slot != null
+    /** A viewer's own music owns the bar's slot: the queue's bar steps aside. */
+    val hasMusicBar get() = mini != null
     /** The page's size, as last measured. */
     internal var page = Size.Zero
     /** Where the sheet is right now; null while there is no bar to shrink into. Read it only in layout, layer and draw lambdas. */

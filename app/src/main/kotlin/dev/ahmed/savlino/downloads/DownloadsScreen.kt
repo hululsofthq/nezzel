@@ -262,7 +262,9 @@ fun DownloadsScreen(
     // Results replace the list in place; start them at the top so a filtered list never opens mid-scroll.
     LaunchedEffect(query) { if (search && query.isNotEmpty()) listState.scrollToItem(0) }
     var reveal by remember { mutableStateOf<android.net.Uri?>(null) }
-    val lead = listOf(libraryLoad !is LibraryLoadState.Ready, offer.card && !selecting && !search, filters.isNotEmpty()).count { it }
+    val listen = dev.ahmed.savlino.listen.LocalListen.current
+    val playAll = listen != null && effectiveFilter == MediaFilter.AUDIO && filtered.isNotEmpty() && !selecting
+    val lead = listOf(libraryLoad !is LibraryLoadState.Ready, offer.card && !selecting && !search, filters.isNotEmpty(), playAll).count { it }
     val currentGroups by rememberUpdatedState(groups)
     val currentGrid by rememberUpdatedState(view.grid)
     val currentLead by rememberUpdatedState(lead)
@@ -400,6 +402,9 @@ fun DownloadsScreen(
                                     label = { Text(stringResource(when(filter) { MediaFilter.ALL -> R.string.filter_all; MediaFilter.VIDEO -> R.string.filter_videos; MediaFilter.AUDIO -> R.string.audio_group; MediaFilter.IMAGE -> R.string.filter_images; MediaFilter.STATUSES -> R.string.statuses_tab })) })
                             }
                         }
+                    }
+                    if (playAll && listen != null) item(key = "play-all", contentType = "play-all") {
+                        dev.ahmed.savlino.listen.PlayAllRow(filtered.size, language, { listen.playAll(filtered, shuffle = false) }) { listen.playAll(filtered, shuffle = true) }
                     }
                     if (filtered.isEmpty()) item(key = "no-matches") {
                         Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -705,8 +710,17 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
         }
         Text(meta, Modifier.fillMaxWidth(), style = metaStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+    // Audio rows: a swipe toward start plays the file next (one stop, with Undo); TalkBack gets the same as actions.
+    val listen = dev.ahmed.savlino.listen.LocalListen.current?.takeIf { item.kind == SavedMediaKind.AUDIO && !selecting }
+    val playNextLabel = stringResource(R.string.listen_play_next)
+    val addLabel = stringResource(R.string.listen_add_to_queue)
     // The item's animation modifier goes on the outermost node, the lazy list's direct child.
-    BoxWithConstraints(modifier.fillMaxWidth()) {
+    val queueActions = if (listen == null) Modifier else Modifier.semantics {
+        customActions = listOf(CustomAccessibilityAction(playNextLabel) { listen.playNext(item); true },
+            CustomAccessibilityAction(addLabel) { listen.addToQueue(item); true })
+    }
+    dev.ahmed.savlino.listen.PlayNextSwipe(listen != null, { listen?.playNext(item) }, modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Row chrome beside the text: two 12dp gaps and the 48dp menu.
         val textBeside = { thumb: androidx.compose.ui.unit.Dp -> maxWidth - thumb - Space.inline * 2 - 48.dp }
         val thumb = when {
@@ -715,18 +729,19 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
             else -> null
         }
         // Too narrow even with the small thumbnail: it sits above the text, so the title and "720p · 68 MB" get the full row width.
-        if (thumb == null) Column(row, verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        if (thumb == null) Column(row.then(queueActions), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                 MediaThumbnail(item, Modifier.size(128.dp, 72.dp))
                 Spacer(Modifier.weight(1f))
                 Action()
             }
             Texts(Modifier.fillMaxWidth())
-        } else Row(row, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
+        } else Row(row.then(queueActions), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
             MediaThumbnail(item, Modifier.width(thumb).aspectRatio(16f / 9f))
             Texts(Modifier.weight(1f))
             Action()
         }
+    }
     }
 }
 
@@ -778,6 +793,12 @@ private fun SavedMenu(item: SavedMedia, meta: String, onShare: () -> Unit, onOpe
             }
             HorizontalDivider(Modifier.padding(horizontal = Space.xl))
             Spacer(Modifier.height(Space.s))
+            // Audio: the queue's two actions first. With nothing playing, Play next starts it.
+            dev.ahmed.savlino.listen.LocalListen.current?.takeIf { item.kind == SavedMediaKind.AUDIO }?.let { listen ->
+                SheetAction(androidx.media3.session.R.drawable.media3_icon_queue_next, stringResource(R.string.listen_play_next)) { act { listen.playNext(item) } }
+                SheetAction(androidx.media3.session.R.drawable.media3_icon_queue_add, stringResource(R.string.listen_add_to_queue)) { act { listen.addToQueue(item) } }
+                HorizontalDivider(Modifier.padding(horizontal = Space.xl, vertical = Space.s))
+            }
             // With a WhatsApp installed: one row per app, then Other apps (the chooser). Without: the plain Share row.
             when {
                 targets == null -> Spacer(Modifier.height(56.dp))

@@ -95,6 +95,37 @@ class PlaybackQueueTest {
         assertFalse(player.isPlaying)
     }
 
+    @Test fun undoPutsTheSameEntryBackInItsSlotLiveAndDormant() = queueTest {
+        val (queue, player) = startQueue()
+        assertEquals(QueueResult.OK, queue.playAll((1..3).map(::savedAudio)))
+        val entries = queue.state.value.entries
+        player.at(9_000)
+        assertEquals(QueueResult.OK, queue.remove(entries[1].id))
+        assertEquals(QueueResult.OK, queue.restore(entries[1], 1))
+        assertEquals(entries, queue.state.value.entries)
+        assertEquals(entries[0].id, queue.state.value.currentId)
+        assertEquals(9_000L, player.currentPosition)
+        assertEquals(3, player.mediaItemCount)
+        // Twice is a stale undo, not a duplicate.
+        assertEquals(QueueResult.STALE_ENTRY, queue.restore(entries[1], 1))
+        // A tap on a queue row plays that entry from its start.
+        assertEquals(QueueResult.OK, queue.skipTo(entries[2].id))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(entries[2].id, queue.state.value.currentId)
+        assertEquals(0L, player.currentPosition)
+
+        // The last file removed stops the player; Undo brings it back as the paused current file.
+        val (single) = startQueue(File(temp.root, "single.json"))
+        assertEquals(QueueResult.OK, single.playAll(listOf(savedAudio(4))))
+        val only = single.state.value.entries.single()
+        assertEquals(QueueResult.OK, single.remove(only.id))
+        assertTrue(single.state.value.entries.isEmpty())
+        assertEquals(QueueResult.OK, single.restore(only, 7))
+        assertEquals(listOf(only), single.state.value.entries)
+        assertEquals(only.id, single.state.value.currentId)
+        assertFalse(single.state.value.isPlaying)
+    }
+
     @Test fun shuffledFiveHundredRestoreInTheSameOrderWithoutAutoplay() = queueTest {
         val file = File(temp.root, "queue.json")
         val (queue, player) = startQueue(file)

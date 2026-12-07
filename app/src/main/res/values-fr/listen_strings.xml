@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listen_play_all">Tout lire</string>
+    <string name="listen_shuffle">Aléatoire</string>
+    <plurals name="listen_play_all_count">
+        <item quantity="one">Tout lire, %1$s titre</item>
+        <item quantity="many">Tout lire, %1$s titres</item>
+        <item quantity="other">Tout lire, %1$s titres</item>
+    </plurals>
+    <string name="listen_play_next">Lire ensuite</string>
+    <string name="listen_add_to_queue">Ajouter à la file</string>
+    <string name="listen_plays_next">Passe juste après</string>
+    <string name="listen_added">Ajouté en fin de file</string>
+    <string name="listen_removed">Retiré de la file</string>
+    <string name="listen_closed">Lecteur fermé</string>
+    <string name="listen_undo">Annuler</string>
+    <string name="listen_full">La file contient %1$s titres au plus</string>
+    <string name="listen_failed">Lecture impossible</string>
+    <string name="listen_position">%1$s sur %2$s</string>
+    <string name="listen_queue">File d\'attente</string>
+    <string name="listen_now">En cours</string>
+    <string name="listen_nothing_next">Rien après</string>
+    <string name="listen_nothing_next_body">Dans Téléchargements, glissez un audio vers la gauche pour le lire ensuite</string>
+    <string name="listen_listen_description">Écouter le son seulement</string>
+    <string name="listen_no_sound">Cette vidéo n\'a pas de son</string>
+    <string name="listen_playing">En lecture : %1$s, %2$s</string>
+    <string name="listen_paused">En pause : %1$s, %2$s</string>
+    <string name="listen_open">Ouvrir la file d\'attente</string>
+    <string name="listen_close">Fermer le lecteur</string>
+    <string name="listen_move_up">Monter</string>
+    <string name="listen_move_down">Descendre</string>
+    <string name="listen_remove">Retirer de la file</string>
+    <string name="listen_drag">Glisser pour réordonner</string>
+</resources>

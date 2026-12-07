@@ -40,16 +40,34 @@ data class QueueState(
     val playWhenReady: Boolean = false,
     val isPlaying: Boolean = false,
     val lastIssue: QueueIssue? = null,
+    /** The current file's length once the player knows it; 0 while unknown (a restored, paused queue). */
+    val durationMs: Long = 0,
 )
+
+/** What the screens may ask of the queue; [PlaybackQueue] is the real one, tests pass their own. */
+interface QueueCommands {
+    val state: StateFlow<QueueState>
+    suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean = false): QueueResult
+    suspend fun playNext(item: SavedMedia): QueueResult
+    suspend fun addToQueue(item: SavedMedia): QueueResult
+    suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult
+    suspend fun remove(id: QueueEntryId): QueueResult
+    suspend fun restore(entry: QueueEntry, index: Int): QueueResult
+    suspend fun play(): QueueResult
+    suspend fun pause(): QueueResult
+    suspend fun next(): QueueResult
+    suspend fun previous(): QueueResult
+    suspend fun skipTo(id: QueueEntryId): QueueResult
+}
 
 /** App-internal commands. Once loaded, the session player's playlist is the live queue. */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackQueue internal constructor(
     private val environment: PlaybackEnvironment,
     private val store: PlaybackQueueStore = PlaybackQueueStore(File(environment.context.noBackupFilesDir, "playback-queue.json")),
-) {
+) : QueueCommands {
     private val mutableState = MutableStateFlow(QueueState())
-    val state: StateFlow<QueueState> = mutableState.asStateFlow()
+    override val state: StateFlow<QueueState> = mutableState.asStateFlow()
     private val commands = Mutex()
     private val resumeWrites = Mutex()
     private var player: Player? = null
@@ -109,7 +127,7 @@ class PlaybackQueue internal constructor(
         }
     }
 
-    suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean = false): QueueResult = command {
+    override suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean): QueueResult = command {
         val sources = items.filter { it.kind == SavedMediaKind.AUDIO || it.kind == SavedMediaKind.VIDEO }
         if (sources.isEmpty()) return@command QueueResult.EMPTY
         if (sources.size > QUEUE_LIMIT) return@command QueueResult.FULL
@@ -128,8 +146,8 @@ class PlaybackQueue internal constructor(
         if (player === target) QueueResult.OK else QueueResult.START_FAILED
     }
 
-    suspend fun playNext(item: SavedMedia): QueueResult = insert(item, next = true)
-    suspend fun addToQueue(item: SavedMedia): QueueResult = insert(item, next = false)
+    override suspend fun playNext(item: SavedMedia): QueueResult = insert(item, next = true)
+    override suspend fun addToQueue(item: SavedMedia): QueueResult = insert(item, next = false)
 
     private suspend fun insert(item: SavedMedia, next: Boolean): QueueResult = command {
         if (!validQueueUri(item.uri) || (item.kind != SavedMediaKind.AUDIO && item.kind != SavedMediaKind.VIDEO))
@@ -149,7 +167,7 @@ class PlaybackQueue internal constructor(
         QueueResult.OK
     }
 
-    suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult = command {
+    override suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult = command {
         val entries = mutableState.value.entries
         val from = entries.indexOfFirst { it.id == id }
         val anchor = if (before == null) entries.size else entries.indexOfFirst { it.id == before }
@@ -168,10 +186,32 @@ class PlaybackQueue internal constructor(
         QueueResult.OK
     }
 
-    suspend fun remove(id: QueueEntryId): QueueResult = command {
+    override suspend fun remove(id: QueueEntryId): QueueResult = command {
         val index = mutableState.value.entries.indexOfFirst { it.id == id }
         if (index < 0) return@command QueueResult.STALE_ENTRY
         removeAt(index)
+        QueueResult.OK
+    }
+
+    /**
+     * Undo for [remove]: the same entry (same id) back at [index], clamped to the queue as it is now. A queue left with
+     * nothing current (its last entry removed) takes it as current again, paused.
+     */
+    override suspend fun restore(entry: QueueEntry, index: Int): QueueResult = command {
+        if (!validQueueUri(entry.uri)) return@command QueueResult.INVALID_SOURCE
+        val current = mutableState.value
+        if (current.entries.any { it.id == entry.id }) return@command QueueResult.STALE_ENTRY
+        if (current.entries.size >= QUEUE_LIMIT) return@command QueueResult.FULL
+        val at = index.coerceIn(0, current.entries.size)
+        val target = player?.takeIf { loadedOnPlayer }
+        if (target == null) {
+            val entries = current.entries.toMutableList().apply { add(at, entry) }
+            updateDormant(snapshot().copy(entries = entries, currentId = current.currentId ?: entry.id,
+                positionMs = if (current.currentId == null) 0 else current.positionMs))
+        } else {
+            edit { target.addMediaItem(at, mediaItem(entry)) }
+            publish(target, entriesChanged = true)
+        }
         QueueResult.OK
     }
 
@@ -183,7 +223,7 @@ class PlaybackQueue internal constructor(
         if (latestWrite?.await() == false) QueueResult.STORAGE_FAILED else QueueResult.OK
     }
 
-    suspend fun play(): QueueResult = command {
+    override suspend fun play(): QueueResult = command {
         val saved = snapshot()
         if (saved.entries.isEmpty()) return@command QueueResult.EMPTY
         val target = activePlayer() ?: return@command QueueResult.START_FAILED
@@ -196,18 +236,21 @@ class PlaybackQueue internal constructor(
         if (player === target) QueueResult.OK else QueueResult.START_FAILED
     }
 
-    suspend fun pause(): QueueResult = command {
+    override suspend fun pause(): QueueResult = command {
         pauseForVideo()
         QueueResult.OK
     }
 
-    suspend fun next(): QueueResult = step(1)
-    suspend fun previous(): QueueResult = step(-1)
+    override suspend fun next(): QueueResult = step(1)
+    override suspend fun previous(): QueueResult = step(-1)
+    /** A tap on a queue row: that file from its start. */
+    override suspend fun skipTo(id: QueueEntryId): QueueResult = step(0, id)
 
-    private suspend fun step(direction: Int): QueueResult = command {
+    private suspend fun step(direction: Int, id: QueueEntryId? = null): QueueResult = command {
         val current = mutableState.value
-        val index = current.entries.indexOfFirst { it.id == current.currentId } + direction
-        val entry = current.entries.getOrNull(index) ?: return@command QueueResult.EMPTY
+        val index = if (id != null) current.entries.indexOfFirst { it.id == id }
+            else current.entries.indexOfFirst { it.id == current.currentId } + direction
+        val entry = current.entries.getOrNull(index) ?: return@command if (id != null) QueueResult.STALE_ENTRY else QueueResult.EMPTY
         val target = player?.takeIf { loadedOnPlayer }
         if (target == null) {
             updateDormant(snapshot().copy(currentId = entry.id, positionMs = 0))
@@ -426,7 +469,8 @@ class PlaybackQueue internal constructor(
                 Player.STATE_READY -> PlaybackState.Ready
                 Player.STATE_ENDED -> PlaybackState.Ended
                 else -> PlaybackState.Idle
-            }, playWhenReady = target.playWhenReady, isPlaying = target.isPlaying)
+            }, playWhenReady = target.playWhenReady, isPlaying = target.isPlaying,
+            durationMs = if (id == null) 0 else target.duration.coerceAtLeast(0))
         persist()
         if (target.isPlaying && tick == null) tick = environment.scheduler.after(5_000) {
             tick = null

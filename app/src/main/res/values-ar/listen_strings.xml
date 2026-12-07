@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="listen_play_all">تشغيل الكل</string>
+    <string name="listen_shuffle">عشوائي</string>
+    <plurals name="listen_play_all_count">
+        <item quantity="zero">تشغيل الكل، لا مقاطع</item>
+        <item quantity="one">تشغيل الكل، مقطع واحد</item>
+        <item quantity="two">تشغيل الكل، مقطعان</item>
+        <item quantity="few">تشغيل الكل، %1$s مقاطع</item>
+        <item quantity="many">تشغيل الكل، %1$s مقطعًا</item>
+        <item quantity="other">تشغيل الكل، %1$s مقطع</item>
+    </plurals>
+    <string name="listen_play_next">شغّله تاليًا</string>
+    <string name="listen_add_to_queue">أضِفه إلى قائمة الانتظار</string>
+    <string name="listen_plays_next">سيُشغَّل بعد هذا</string>
+    <string name="listen_added">أُضيف إلى آخر الانتظار</string>
+    <string name="listen_removed">أُزيل من قائمة الانتظار</string>
+    <string name="listen_closed">أُغلق المشغّل</string>
+    <string name="listen_undo">تراجع</string>
+    <string name="listen_full">يتسع الانتظار لـ %1$s ملف</string>
+    <string name="listen_failed">تعذّر تشغيله</string>
+    <string name="listen_position">%1$s من %2$s</string>
+    <string name="listen_queue">قائمة الانتظار</string>
+    <string name="listen_now">يُشغَّل الآن</string>
+    <string name="listen_nothing_next">لا شيء بعد هذا</string>
+    <string name="listen_nothing_next_body">اسحب أي ملف صوتي في التنزيلات إلى اليمين ليُشغَّل تاليًا</string>
+    <string name="listen_listen_description">استماع للصوت فقط</string>
+    <string name="listen_no_sound">هذا الفيديو بلا صوت</string>
+    <string name="listen_playing">يُشغَّل: %1$s، %2$s</string>
+    <string name="listen_paused">متوقف: %1$s، %2$s</string>
+    <string name="listen_open">افتح قائمة الانتظار</string>
+    <string name="listen_close">إغلاق المشغّل</string>
+    <string name="listen_move_up">نقل للأعلى</string>
+    <string name="listen_move_down">نقل للأسفل</string>
+    <string name="listen_remove">إزالة من قائمة الانتظار</string>
+    <string name="listen_drag">اسحب لتغيير الترتيب</string>
+</resources>

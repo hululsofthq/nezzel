@@ -320,9 +320,15 @@ fun NezzelApp(
     val artwork: suspend (String) -> android.graphics.Bitmap? = remember(links.downloads) {
         val store = links.downloads?.artwork; { id -> store?.load(id) }
     }
+    val listen = rememberListen(language)
+    val listenLibrary = remember(library.media) {
+        val byUri = library.media.associateBy { it.uri }
+        dev.ahmed.savlino.listen.ListenLibrary { byUri[it] }
+    }
     CompositionLocalProvider(LocalReducedMotion provides reduced, LocalOffline provides rememberOffline(),
         dev.ahmed.savlino.downloads.LocalHot provides dev.ahmed.savlino.downloads.rememberHot(), LocalJobArtwork provides artwork,
-        dev.ahmed.savlino.sharing.LocalFileSharer provides sharer) {
+        dev.ahmed.savlino.sharing.LocalFileSharer provides sharer, dev.ahmed.savlino.listen.LocalListen provides listen,
+        dev.ahmed.savlino.listen.LocalListenLibrary provides listenLibrary) {
     Surface(Modifier.fillMaxSize().focusable(), color = MaterialTheme.colorScheme.surface) {
         // Fully drawn once the saved list is known (loaded or failed): Home shows its real content, not a placeholder.
         androidx.activity.compose.ReportDrawnWhen { library.load !is LibraryLoadState.Loading }
@@ -336,7 +342,7 @@ fun NezzelApp(
         val tab = lastTab.also { if (links.destination in PrewarmTabs) it[0] = links.destination }[0]
         Box(Modifier.fillMaxSize().then(if (covered) OffWindow else Modifier)) {
             NavigationScaffold(tab, liveJobs, language, onNavigate, onReselect = onReselect,
-                snackbarHost = { if (!showOptions && !covered) SnackbarHost(snackbar) },
+                snackbarHost = { if (!showOptions && !covered) AppSnackbars(snackbar, listen) },
                 updateAvailable = updateState.badge(BuildConfig.VERSION_CODE.toLong())) {
                 TabContent(tab, reselections, tabStateHolder, PrewarmTabs, covered) { route ->
                     CompositionLocalProvider(LocalLinkCopy provides linkCopy, dev.ahmed.savlino.downloads.LocalBetterQuality provides betterQuality,
@@ -387,6 +393,34 @@ fun NezzelApp(
     }
 }
 
+/** The app's messages, and the queue's Undo above the mini player (on the queue sheet while that is open). Skips on a tab switch. */
+@Composable
+private fun AppSnackbars(snackbar: SnackbarHostState, listen: dev.ahmed.savlino.listen.ListenState) {
+    SnackbarHost(snackbar)
+    if (!listen.sheetOpen) SnackbarHost(listen.snackbar)
+}
+
+/** The app's queue side, one per window; its messages read in the app's language. */
+@Composable
+private fun rememberListen(language: String): dev.ahmed.savlino.listen.ListenState {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentLanguage by rememberUpdatedState(language)
+    return remember(context) {
+        dev.ahmed.savlino.listen.ListenState(dev.ahmed.savlino.playback.PlaybackQueue.get(context), scope, words = { message ->
+            context.getString(when (message) {
+                dev.ahmed.savlino.listen.ListenMessage.PLAYS_NEXT -> R.string.listen_plays_next
+                dev.ahmed.savlino.listen.ListenMessage.ADDED -> R.string.listen_added
+                dev.ahmed.savlino.listen.ListenMessage.REMOVED -> R.string.listen_removed
+                dev.ahmed.savlino.listen.ListenMessage.CLOSED -> R.string.listen_closed
+                dev.ahmed.savlino.listen.ListenMessage.FAILED -> R.string.listen_failed
+                dev.ahmed.savlino.listen.ListenMessage.FULL -> return@ListenState context.getString(R.string.listen_full,
+                    dev.ahmed.savlino.locale.NezzelFormat.count(500, currentLanguage))
+            })
+        }, undoLabel = { context.getString(R.string.listen_undo) })
+    }
+}
+
 /** Its own scope: a tab switch recomposes these lines, not the whole app body. */
 @Composable
 private fun DestinationBack(links: LinkViewModel, updateBack: MutableState<String>) {
@@ -426,7 +460,10 @@ internal fun NavigationScaffold(route: String, jobs: () -> List<DownloadProgress
         if (rail) navigation(route, badges, onNavigate, onReselect)
         Scaffold(modifier = Modifier.weight(1f).fillMaxHeight(), contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = { if (!rail) Box(dockSlot) { navigation(route, badges, onNavigate, onReselect) }
-                else dev.ahmed.savlino.viewer.MiniPlayerSlot(Modifier.navigationBarsPadding().padding(horizontal = Space.m)) },
+                else Column(Modifier.navigationBarsPadding().padding(horizontal = Space.m)) {
+                    dev.ahmed.savlino.viewer.MiniPlayerSlot()
+                    if (dev.ahmed.savlino.viewer.LocalViewerHost.current?.hasMusicBar != true) dev.ahmed.savlino.listen.ListenMiniBar(language)
+                } },
             snackbarHost = snackbarHost) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 CompositionLocalProvider(LocalDockPadding provides padding, LocalDockHidden provides dockHidden) { content() }
