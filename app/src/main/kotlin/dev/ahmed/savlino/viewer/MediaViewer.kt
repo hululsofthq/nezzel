@@ -110,7 +110,12 @@ fun MediaViewer(items: List<ViewerItem>, start: Int, language: String, onClose: 
     // A filter or search that hides the music in the bar leaves the viewer's own list as it was, so its page stays; the
     // screen's list applies again once the song shows, nothing plays, or a tap opens another file.
     val kept = remember(id) { KeptPages(items, turn) }
-    if (playing == null || kept.turn != turn || items.any { it.uri == playing }) { kept.items = items; kept.turn = turn }
+    // Coming back to the app reloads the screen's list in steps: for a moment it can hold only a file or two. Taking
+    // such a list would shrink the pager onto one of them, so the page on screen keeps its list until the new one
+    // lists that file again, at the same place (a list that moved it is taken on the next open).
+    val onScreen = kept.items.getOrNull(lastPage[0])?.uri
+    val stillThere = kept.turn != turn || onScreen == null || items.getOrNull(lastPage[0])?.uri == onScreen
+    if ((playing == null || kept.turn != turn || items.any { it.uri == playing }) && stillThere) { kept.items = items; kept.turn = turn }
     // Read when drawn: a tap's new page draws in the same frame as this screen, before the new content is handed over.
     val content: @Composable () -> Unit = { key(shown, turn) { ViewerScreen(kept.items, shown, language, closed, onShare, onOpenWith, actions, lastPage) } }
     SideEffect { request.locals = locals; request.content = content; request.onClose = closed }
