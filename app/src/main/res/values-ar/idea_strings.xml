@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="idea_row">اقترح فكرة</string>
+    <string name="idea_row_help">قل لنا ماذا تريد أن يضيف Nezzel</string>
+    <string name="idea_title">ماذا تريد أن يضيف Nezzel؟</string>
+    <string name="idea_pick">اختر ما يناسبك، يكفي اختيار واحد</string>
+    <string name="idea_own_music">أضيف موسيقاي من الهاتف</string>
+    <string name="idea_site">موقع لا يعمل</string>
+    <string name="idea_player">تحسين المشغّل</string>
+    <string name="idea_other">فكرة أخرى</string>
+    <string name="idea_which_site">أي موقع؟</string>
+    <string name="idea_other_site">موقع آخر…</string>
+    <string name="idea_site_why">اقترحناه لأنه آخر موقع تعذّر التنزيل منه</string>
+    <string name="idea_site_field">اسم الموقع</string>
+    <string name="idea_more">أخبرنا أكثر (اختياري)</string>
+    <string name="idea_sent_with">تصلنا دون اسمك، ومعها فقط:</string>
+    <string name="idea_sent_values">نسخة التطبيق %1$s · %2$s · أندرويد %3$s · %4$s</string>
+    <string name="idea_send">إرسال</string>
+    <string name="idea_thanks">وصلتنا، شكرًا لك</string>
+    <string name="idea_limit">أرسلت ما يكفي من الأفكار اليوم، ويمكنك إرسال المزيد غدًا</string>
+</resources>

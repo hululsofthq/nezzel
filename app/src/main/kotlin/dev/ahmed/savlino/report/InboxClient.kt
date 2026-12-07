@@ -54,7 +54,9 @@ class InboxClient(private val calls: Call.Factory? = null, private val version: 
         const val BASE = "https://nezzel.hululsoft.mr"
         const val REPORT = "/api/report"
         const val USAGE = "/api/usage"
-        private val PATHS = setOf(REPORT, USAGE)
+        /** "Suggest an idea" (Settings); sent on the person's tap, whatever Help improve says. */
+        const val IDEA = "/api/idea"
+        private val PATHS = setOf(REPORT, USAGE, IDEA)
         private val REFUSED_CODES = setOf(400, 404, 413, 415, 422)
         private val JSON = "application/json; charset=utf-8".toMediaType()
     }

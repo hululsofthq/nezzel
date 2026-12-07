@@ -92,7 +92,9 @@ private fun startAlign() = if (LocalLayoutDirection.current == LayoutDirection.R
 @Composable
 internal fun AboutSection(versionName: String, versionCode: Int, onHowItWorks: () -> Unit = {},
     language: String = androidx.compose.ui.platform.LocalConfiguration.current.locales[0].language,
-    updates: AppUpdates? = (LocalContext.current.applicationContext as? NezzelApplication)?.appUpdates) {
+    updates: AppUpdates? = (LocalContext.current.applicationContext as? NezzelApplication)?.appUpdates,
+    /** Settings' last row ("Suggest an idea"). */
+    lastRow: @Composable ColumnScope.() -> Unit = {}) {
     val context = LocalContext.current
     var showWhatsNew by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(Space.l)) {
@@ -106,8 +108,9 @@ internal fun AboutSection(versionName: String, versionCode: Int, onHowItWorks: (
                 ReportLink.open(context, contactIntro)
             }
             CrashReportActions()
+            lastRow()
         }
-        Box(Modifier.padding(horizontal = Space.l)) { HululsoftAbout() }
+        Box(Modifier.padding(top = Space.s).padding(horizontal = Space.l)) { HululsoftAbout() }
         Text(stringResource(R.string.about_version, NezzelFormat.isolate(versionName)),
             Modifier.padding(horizontal = Space.l), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)

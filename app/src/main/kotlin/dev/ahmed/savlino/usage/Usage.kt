@@ -77,6 +77,8 @@ class Usage(
     override fun site(link: String?) { UsageKeys.site(link)?.let(::count) }
 
     override fun failed(stage: String, code: String, link: String?, engineVersion: String?) {
+        // Kept on the phone only (site name, never the link), for the site chip in "Suggest an idea".
+        link?.let(Report::site)?.let { synchronized(lock) { prefs.edit().putString(LAST_FAILED_SITE, it).apply() } }
         if (!enabled() || link == null) return
         val report = Report.failure(link, code, appVersion, engineVersion, sdk, stage)
         if (report.link == null || report.code == null) return
@@ -102,21 +104,62 @@ class Usage(
         if (report.link == null || report.code == null) return
         val json = report.json()
         // Refused is kept too: the person asked for it, and a server-side rule fix (0.6.0-rc4, 2026-12-07) can still let it in.
-        scope.launch { sends.withLock { if (post(InboxClient.REPORT, json) != PostResult.SENT) keepConsented(json) } }
+        scope.launch { sends.withLock { if (post(InboxClient.REPORT, json) != PostResult.SENT) keepConsented(json, InboxClient.REPORT) } }
     }
 
-    /** Offline: the tapped report waits for the daily send, and survives the switch being off (the person asked for it). */
-    private fun keepConsented(json: String) {
+    /** The site of the last failed link or download, kept on the phone (whatever Help improve says); null before any failure. */
+    fun lastFailedSite(): String? = synchronized(lock) { prefs.getString(LAST_FAILED_SITE, null) }
+
+    /**
+     * "Suggest an idea" ([dev.ahmed.savlino.report.Idea]): the person tapped Send, so it goes whatever Help improve says, and
+     * offline it waits with the tapped reports. False when today's [MAX_IDEAS] are used (nothing is sent or kept).
+     */
+    fun idea(json: String): Boolean {
         synchronized(lock) {
-            val kept = consented().filter { now() - it.first in 0..MAX_AGE_MS } + (now() to json)
-            prefs.edit().putString(CONSENTED, JSONArray(kept.takeLast(MAX_CONSENTED).map { JSONObject().put("at", it.first).put("json", it.second) }).toString()).commit()
+            val today = now() / DAY_MS
+            val used = if (prefs.getLong(IDEA_DAY, -1) == today) prefs.getInt(IDEAS, 0) else 0
+            if (used >= MAX_IDEAS) return false
+            prefs.edit().putLong(IDEA_DAY, today).putInt(IDEAS, used + 1).commit()
+        }
+        // Refused is kept too (the inbox may not know /api/idea yet when this build ships), but tried again at most once a UTC day.
+        scope.launch { sends.withLock {
+            when (post(InboxClient.IDEA, json)) {
+                PostResult.SENT -> Unit
+                PostResult.REFUSED -> keepConsented(json, InboxClient.IDEA, refusedDay = now() / DAY_MS)
+                PostResult.TRY_LATER -> keepConsented(json, InboxClient.IDEA)
+            }
+        } }
+        return true
+    }
+
+    /** [refusedDay]: the UTC day an idea was last refused; it is not tried again that day (sends run on every app close). */
+    private class Kept(val at: Long, val json: String, val path: String, val refusedDay: Long = -1)
+
+    /** Offline: the tapped report waits for the daily send, and survives the switch being off (the person asked for it). */
+    private fun keepConsented(json: String, path: String, refusedDay: Long = -1) {
+        synchronized(lock) {
+            val kept = consented().filter { now() - it.at in 0..MAX_AGE_MS } + Kept(now(), json, path, refusedDay)
+            val (ideas, reports) = kept.partition { it.path == InboxClient.IDEA }
+            writeConsented((reports.takeLast(MAX_CONSENTED) + ideas.takeLast(MAX_IDEAS)).sortedBy { it.at })
         }
         onConsentedQueued()
     }
 
-    private fun consented(): List<Pair<Long, String>> = try {
+    private fun writeConsented(kept: List<Kept>) {
+        prefs.edit().putString(CONSENTED, JSONArray(kept.map { k ->
+            JSONObject().put("at", k.at).put("json", k.json).apply {
+                if (k.path != InboxClient.REPORT) put("path", k.path)
+                if (k.refusedDay >= 0) put("refused", k.refusedDay)
+            }
+        }).toString()).commit()
+    }
+
+    private fun consented(): List<Kept> = try {
         val array = JSONArray(prefs.getString(CONSENTED, "[]"))
-        (0 until array.length()).map { array.getJSONObject(it).let { o -> o.getLong("at") to o.getString("json") } }
+        (0 until array.length()).map { array.getJSONObject(it).let { o ->
+            Kept(o.getLong("at"), o.getString("json"), o.optString("path", InboxClient.REPORT).takeIf { it == InboxClient.IDEA } ?: InboxClient.REPORT,
+                o.optLong("refused", -1))
+        } }
     } catch (_: org.json.JSONException) { emptyList() }
 
     fun hasConsented(): Boolean = synchronized(lock) { consented().isNotEmpty() }
@@ -132,27 +175,33 @@ class Usage(
      */
     private suspend fun sendConsented(already: Int): Triple<Int, Boolean, Boolean> {
         var posts = already
-        for ((at, json) in synchronized(lock) { consented() }) {
-            if (now() - at !in 0..MAX_AGE_MS) { dropConsented(at, json); continue }
+        for (kept in synchronized(lock) { consented() }) {
+            if (now() - kept.at !in 0..MAX_AGE_MS) { dropConsented(kept.at, kept.json); continue }
+            if (kept.refusedDay == now() / DAY_MS) continue
             if (posts >= MAX_POSTS) return Triple(posts, true, false)
             posts++
-            when (post(InboxClient.REPORT, json)) {
-                PostResult.SENT -> dropConsented(at, json)
-                PostResult.REFUSED -> Unit
+            when (post(kept.path, kept.json)) {
+                PostResult.SENT -> dropConsented(kept.at, kept.json)
+                PostResult.REFUSED -> if (kept.path == InboxClient.IDEA) refusedToday(kept)
                 PostResult.TRY_LATER -> return Triple(posts, false, true)
             }
         }
         return Triple(posts, true, false)
     }
 
-    private fun dropConsented(at: Long, json: String) {
+    private fun refusedToday(idea: Kept) {
         synchronized(lock) {
-            val left = consented().filterNot { it.first == at && it.second == json }
-            prefs.edit().putString(CONSENTED, JSONArray(left.map { JSONObject().put("at", it.first).put("json", it.second) }).toString()).commit()
+            writeConsented(consented().map { if (it.at == idea.at && it.json == idea.json) Kept(it.at, it.json, it.path, now() / DAY_MS) else it })
         }
     }
 
-    /** Switch off: drop payloads, keeping only the successful usage day and daily failure-slot counters. Call off the main thread. */
+    private fun dropConsented(at: Long, json: String) {
+        synchronized(lock) {
+            writeConsented(consented().filterNot { it.at == at && it.json == json })
+        }
+    }
+
+    /** Switch off: drop payloads (and the last failed site), keeping tapped reports and ideas, the successful usage day and the daily counters. Call off the main thread. */
     fun clear() {
         synchronized(lock) {
             generation++
@@ -160,8 +209,12 @@ class Usage(
             val slotDay = prefs.getLong(SLOT_DAY, -1)
             val slots = prefs.getInt(SLOTS, -1)
             val tapped = prefs.getString(CONSENTED, null)
+            val ideaDay = prefs.getLong(IDEA_DAY, -1)
+            val ideas = prefs.getInt(IDEAS, -1)
             prefs.edit().clear().apply {
                 if (tapped != null) putString(CONSENTED, tapped)
+                if (ideaDay >= 0) putLong(IDEA_DAY, ideaDay)
+                if (ideas >= 0) putInt(IDEAS, ideas)
                 if (day >= 0) putLong(USAGE_DAY, day)
                 if (slotDay >= 0) putLong(SLOT_DAY, slotDay)
                 if (slots >= 0) putInt(SLOTS, slots)
@@ -296,6 +349,8 @@ class Usage(
         const val MAX_REPORTS = 20
         const val MAX_SITES = 50
         const val MAX_CONSENTED = 5
+        /** Ideas a day, sent and kept together. */
+        const val MAX_IDEAS = 5
         /** Requests per daily run; the inbox allows 10 a minute per address. */
         const val MAX_POSTS = 8
         private const val DAY_MS = 86_400_000L
@@ -307,5 +362,8 @@ class Usage(
         private const val SLOT_DAY = "slot_day"
         private const val USAGE_DAY = "usage_day"
         private const val SLOTS = "slots"
+        private const val LAST_FAILED_SITE = "last_failed_site"
+        private const val IDEA_DAY = "idea_day"
+        private const val IDEAS = "ideas"
     }
 }
