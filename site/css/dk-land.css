@@ -250,3 +250,4 @@ html[data-device^=mac] .plat[data-os=mac] .plat-dev,html[data-device^=windows] .
   .js-io .brw-desk{animation:media-in linear both;animation-timeline:view();animation-range:cover 0% cover 30%}
   .js-io .brw-desk.rv.pre{opacity:1;filter:none}
 }}
+.tt>b:first-child{display:block}
