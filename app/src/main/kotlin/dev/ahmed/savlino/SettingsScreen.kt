@@ -121,7 +121,7 @@ private fun MainSettings(
             app?.let { StatusArchiveSettings(it, language) }
             AboutSection(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, onHowItWorks, language = language, updates = updates) {
                 if (app != null) SettingsNavRow(stringResource(R.string.idea_row), R.drawable.ic_ms_lightbulb,
-                    body = stringResource(R.string.idea_row_help), chevron = false) { idea = true }
+                    body = stringResource(R.string.idea_row_help)) { idea = true }
             }
         }
     }

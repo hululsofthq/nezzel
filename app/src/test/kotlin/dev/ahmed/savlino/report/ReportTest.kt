@@ -103,6 +103,10 @@ class ReportTest {
         assertEquals("0.7.0", json.getString("app")); assertEquals("ar", json.getString("lang"))
         assertEquals(35, json.getInt("sdk")); assertEquals("samsung", json.getString("brand"))
         assertFalse(json.toString().contains("secret"))
+        assertEquals("fails on  and  and  at 12:30:45 on tiktok.com",
+            Idea.text("fails on m.example.com/watch/123?v=secret and 192.168.1.10/x and [2001:db8::1]:8080/a at 12:30:45 on tiktok.com"))
+        assertEquals("", Idea.text("2001:0db8:85a3:0000:0000:8a2e:0370:7334"))
+        assertEquals("ip", Idea.text("ip 10.0.0.1"))
     }
 
     @Test fun ideaSiteGoesOnlyWithTheSiteCardAndTypedSitesKeepOnlyTheName() {

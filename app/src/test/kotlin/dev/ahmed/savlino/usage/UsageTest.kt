@@ -574,6 +574,23 @@ class UsageTest {
         assertTrue(usage.idea("{}"))
     }
 
+    @Test fun aRefusedIdeaWaitsSevenDaysAndIsTriedAtMostOnceADay() = runBlocking {
+        on = false; answer = PostResult.REFUSED
+        assertTrue(usage.idea("{\"n\":0}"))
+        assertTrue(usage.hasConsented())
+        posts.clear()
+        repeat(3) { usage.sendConsentedOnly(); usage.sendDaily() }
+        assertTrue(posts.isEmpty())
+        clock += 86_400_000L
+        repeat(3) { usage.sendConsentedOnly(); usage.sendDaily() }
+        assertEquals(listOf(InboxClient.IDEA), posts.map { it.first })
+        assertTrue(usage.hasConsented())
+        clock += 7 * 86_400_000L; posts.clear()
+        usage.sendConsentedOnly()
+        assertTrue(posts.isEmpty())
+        assertFalse(usage.hasConsented())
+    }
+
     @Test fun theLastFailedSiteIsKeptAsItsNameOnlyEvenWithTheSwitchOff() {
         on = false
         assertNull(usage.lastFailedSite())

@@ -121,17 +121,24 @@ class Usage(
             if (used >= MAX_IDEAS) return false
             prefs.edit().putLong(IDEA_DAY, today).putInt(IDEAS, used + 1).commit()
         }
-        // Refused is kept too: the inbox may not know /api/idea yet when this build ships.
-        scope.launch { sends.withLock { if (post(InboxClient.IDEA, json) != PostResult.SENT) keepConsented(json, InboxClient.IDEA) } }
+        // Refused is kept too (the inbox may not know /api/idea yet when this build ships), but tried again at most once a UTC day.
+        scope.launch { sends.withLock {
+            when (post(InboxClient.IDEA, json)) {
+                PostResult.SENT -> Unit
+                PostResult.REFUSED -> keepConsented(json, InboxClient.IDEA, refusedDay = now() / DAY_MS)
+                PostResult.TRY_LATER -> keepConsented(json, InboxClient.IDEA)
+            }
+        } }
         return true
     }
 
-    private class Kept(val at: Long, val json: String, val path: String)
+    /** [refusedDay]: the UTC day an idea was last refused; it is not tried again that day (sends run on every app close). */
+    private class Kept(val at: Long, val json: String, val path: String, val refusedDay: Long = -1)
 
     /** Offline: the tapped report waits for the daily send, and survives the switch being off (the person asked for it). */
-    private fun keepConsented(json: String, path: String) {
+    private fun keepConsented(json: String, path: String, refusedDay: Long = -1) {
         synchronized(lock) {
-            val kept = consented().filter { now() - it.at in 0..MAX_AGE_MS } + Kept(now(), json, path)
+            val kept = consented().filter { now() - it.at in 0..MAX_AGE_MS } + Kept(now(), json, path, refusedDay)
             val (ideas, reports) = kept.partition { it.path == InboxClient.IDEA }
             writeConsented((reports.takeLast(MAX_CONSENTED) + ideas.takeLast(MAX_IDEAS)).sortedBy { it.at })
         }
@@ -140,14 +147,18 @@ class Usage(
 
     private fun writeConsented(kept: List<Kept>) {
         prefs.edit().putString(CONSENTED, JSONArray(kept.map { k ->
-            JSONObject().put("at", k.at).put("json", k.json).apply { if (k.path != InboxClient.REPORT) put("path", k.path) }
+            JSONObject().put("at", k.at).put("json", k.json).apply {
+                if (k.path != InboxClient.REPORT) put("path", k.path)
+                if (k.refusedDay >= 0) put("refused", k.refusedDay)
+            }
         }).toString()).commit()
     }
 
     private fun consented(): List<Kept> = try {
         val array = JSONArray(prefs.getString(CONSENTED, "[]"))
         (0 until array.length()).map { array.getJSONObject(it).let { o ->
-            Kept(o.getLong("at"), o.getString("json"), o.optString("path", InboxClient.REPORT).takeIf { it == InboxClient.IDEA } ?: InboxClient.REPORT)
+            Kept(o.getLong("at"), o.getString("json"), o.optString("path", InboxClient.REPORT).takeIf { it == InboxClient.IDEA } ?: InboxClient.REPORT,
+                o.optLong("refused", -1))
         } }
     } catch (_: org.json.JSONException) { emptyList() }
 
@@ -166,15 +177,22 @@ class Usage(
         var posts = already
         for (kept in synchronized(lock) { consented() }) {
             if (now() - kept.at !in 0..MAX_AGE_MS) { dropConsented(kept.at, kept.json); continue }
+            if (kept.refusedDay == now() / DAY_MS) continue
             if (posts >= MAX_POSTS) return Triple(posts, true, false)
             posts++
             when (post(kept.path, kept.json)) {
                 PostResult.SENT -> dropConsented(kept.at, kept.json)
-                PostResult.REFUSED -> Unit
+                PostResult.REFUSED -> if (kept.path == InboxClient.IDEA) refusedToday(kept)
                 PostResult.TRY_LATER -> return Triple(posts, false, true)
             }
         }
         return Triple(posts, true, false)
+    }
+
+    private fun refusedToday(idea: Kept) {
+        synchronized(lock) {
+            writeConsented(consented().map { if (it.at == idea.at && it.json == idea.json) Kept(it.at, it.json, it.path, now() / DAY_MS) else it })
+        }
     }
 
     private fun dropConsented(at: Long, json: String) {

@@ -110,7 +110,7 @@ internal fun AboutSection(versionName: String, versionCode: Int, onHowItWorks: (
             CrashReportActions()
             lastRow()
         }
-        Box(Modifier.padding(horizontal = Space.l)) { HululsoftAbout() }
+        Box(Modifier.padding(top = Space.s).padding(horizontal = Space.l)) { HululsoftAbout() }
         Text(stringResource(R.string.about_version, NezzelFormat.isolate(versionName)),
             Modifier.padding(horizontal = Space.l), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)

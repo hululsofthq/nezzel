@@ -4,11 +4,16 @@ import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -58,15 +63,23 @@ private val cards = listOf(
     Triple(Idea.Kind.OTHER, R.string.idea_other, R.drawable.ic_ms_edit),
 )
 
+/** Labels sit on the border even when empty, as in the mock, so a field never reads as a bare box. */
+@OptIn(ExperimentalMaterial3Api::class)
+private val pinnedLabel = TextFieldLabelPosition.Attached(alwaysMinimize = true)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun IdeaSheetContent(suggestedSite: String?, context: IdeaContext, onSend: (String) -> Unit) {
     // Saved as names: an enum list restored from a Bundle is not worth the cast risk.
     var picked by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val kinds = picked.mapNotNull { name -> Idea.Kind.entries.firstOrNull { it.name == name } }.toSet()
     var otherSite by rememberSaveable { mutableStateOf(suggestedSite == null) }
-    var typedSite by rememberSaveable { mutableStateOf("") }
-    var text by rememberSaveable { mutableStateOf("") }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()
+    // TextFieldState: the only field form that can keep its label on the border while empty.
+    val typedSite = rememberTextFieldState()
+    val more = rememberTextFieldState()
+    val text = more.text.toString()
+    // animateContentSize: the sheet grows smoothly when the site part opens or the chip swaps for the field.
+    Column(Modifier.fillMaxWidth().animateContentSize().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding()
         .padding(start = Space.l, end = Space.l, bottom = Space.xl).testTag("idea_sheet"),
         verticalArrangement = Arrangement.spacedBy(Space.m)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -83,7 +96,7 @@ internal fun IdeaSheetContent(suggestedSite: String?, context: IdeaContext, onSe
             }
         }
         AnimatedVisibility(Idea.Kind.SITE in kinds) {
-            Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+            Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
                 Text(stringResource(R.string.idea_which_site), style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (suggestedSite != null) {
@@ -96,18 +109,19 @@ internal fun IdeaSheetContent(suggestedSite: String?, context: IdeaContext, onSe
                     if (!otherSite) Text(stringResource(R.string.idea_site_why), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (otherSite) OutlinedTextField(typedSite, { typedSite = it.take(100) }, Modifier.fillMaxWidth().testTag("idea_site_field"),
-                    label = { Text(stringResource(R.string.idea_site_field)) }, singleLine = true,
-                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                if (otherSite) OutlinedTextField(typedSite, Modifier.fillMaxWidth().testTag("idea_site_field"),
+                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr), labelPosition = pinnedLabel,
+                    label = { Text(stringResource(R.string.idea_site_field)) }, inputTransformation = InputTransformation.maxLength(100),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), lineLimits = TextFieldLineLimits.SingleLine)
             }
         }
-        OutlinedTextField(text, { text = it.take(Idea.TEXT_CAP) }, Modifier.fillMaxWidth().heightIn(min = 96.dp).testTag("idea_text"),
-            label = { Text(stringResource(R.string.idea_more)) }, minLines = 2, maxLines = 6,
-            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content))
+        OutlinedTextField(more, Modifier.fillMaxWidth().heightIn(min = 96.dp).testTag("idea_text"),
+            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content), labelPosition = pinnedLabel,
+            label = { Text(stringResource(R.string.idea_more)) }, inputTransformation = InputTransformation.maxLength(Idea.TEXT_CAP),
+            lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 2, maxHeightInLines = 6))
         SentWith(context)
         Button({
-            val site = if (otherSite) typedSite else suggestedSite
+            val site = if (otherSite) typedSite.text.toString() else suggestedSite
             onSend(Idea.json(kinds, site, text, context.appVersion, context.language, context.sdk, context.manufacturer))
         }, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("idea_send"), enabled = Idea.canSend(kinds, text)) {
             Text(stringResource(R.string.idea_send))
@@ -119,7 +133,8 @@ internal fun IdeaSheetContent(suggestedSite: String?, context: IdeaContext, onSe
 @Composable
 private fun IdeaCard(label: String, @DrawableRes icon: Int, selected: Boolean, modifier: Modifier, onChange: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    Surface(modifier.heightIn(min = 92.dp), shape = MaterialTheme.shapes.large,
+    // One min height for both rows, sized for a 2-line label (Arabic wraps the music card).
+    Surface(modifier.heightIn(min = 108.dp), shape = MaterialTheme.shapes.large,
         color = if (selected) colors.primaryContainer else colors.surfaceContainerLowest,
         border = if (selected) BorderStroke(2.dp, colors.primary) else BorderStroke(1.dp, colors.outlineVariant)) {
         Box(Modifier.fillMaxSize().toggleable(selected, role = Role.Checkbox, onValueChange = onChange).padding(Space.m)) {
