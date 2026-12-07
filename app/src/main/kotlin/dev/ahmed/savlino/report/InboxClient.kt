@@ -13,6 +13,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+/** Outcome of one inbox POST: accepted (204), permanently refused by the server, or transient (try later). */
+enum class PostResult { SENT, REFUSED, TRY_LATER }
+
 /**
  * The private inbox on the site: one POST per report or daily usage ping, no retries,
  * cookies or redirects. Bodies and responses are never logged.
@@ -25,27 +28,34 @@ class InboxClient(private val calls: Call.Factory? = null, private val version: 
             .callTimeout(15, TimeUnit.SECONDS).build()
     }
 
-    /** True only for the inbox's 204; any failure is false and nothing is queued. */
-    suspend fun post(path: String, json: String): Boolean = withContext(Dispatchers.IO) {
+    /** Only the inbox's 204 is [PostResult.SENT]; permanent 4xx rejections are [PostResult.REFUSED] and anything else is [PostResult.TRY_LATER]. */
+    suspend fun post(path: String, json: String): PostResult = withContext(Dispatchers.IO) {
         require(path in PATHS)
         // Debug builds and JVM tests never reach the live inbox; only release builds count.
-        if (calls == null && BuildConfig.DEBUG) return@withContext false
+        if (calls == null && BuildConfig.DEBUG) return@withContext PostResult.TRY_LATER
         try {
             val request = Request.Builder().url(BASE + path).header("User-Agent", "Nezzel/$version")
                 .post(json.toRequestBody(JSON)).build()
-            (calls ?: client).newCall(request).execute().use { it.code == 204 }
+            (calls ?: client).newCall(request).execute().use {
+                when (it.code) {
+                    204 -> PostResult.SENT
+                    in REFUSED_CODES -> PostResult.REFUSED
+                    else -> PostResult.TRY_LATER
+                }
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: IOException) { false }
-        catch (_: RuntimeException) { false }
+        catch (_: IOException) { PostResult.TRY_LATER }
+        catch (_: RuntimeException) { PostResult.TRY_LATER }
     }
 
-    suspend fun send(report: Report): Boolean = post(REPORT, report.json())
+    suspend fun send(report: Report): PostResult = post(REPORT, report.json())
 
     companion object {
         const val BASE = "https://nezzel.hululsoft.mr"
         const val REPORT = "/api/report"
         const val USAGE = "/api/usage"
         private val PATHS = setOf(REPORT, USAGE)
+        private val REFUSED_CODES = setOf(400, 404, 413, 415, 422)
         private val JSON = "application/json; charset=utf-8".toMediaType()
     }
 }

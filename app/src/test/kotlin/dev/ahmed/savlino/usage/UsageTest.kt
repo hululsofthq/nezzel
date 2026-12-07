@@ -2,19 +2,34 @@ package dev.ahmed.savlino.usage
 
 import android.content.Context
 import android.os.Build
+import androidx.work.Configuration
+import androidx.work.ListenableWorker
+import androidx.work.Worker
+import androidx.work.WorkerFactory
+import androidx.work.WorkerParameters
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.testing.WorkManagerTestInitHelper
 import dev.ahmed.savlino.diagnostics.CrashMetadata
 import dev.ahmed.savlino.diagnostics.CrashReportStore
 import dev.ahmed.savlino.domain.Format
 import dev.ahmed.savlino.jobs.NezzelApplication
 import dev.ahmed.savlino.report.InboxClient
+import dev.ahmed.savlino.report.PostResult
 import dev.ahmed.savlino.report.Report
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -23,21 +38,28 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
+class ConsentedWorkerApplication : NezzelApplication() {
+    var reportsOverride: InboxClient? = null
+    override val reports: InboxClient get() = reportsOverride ?: super.reports
+    override fun onCreate() = Unit
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class UsageTest {
     private val context: Context = RuntimeEnvironment.getApplication()
     private var on = true
-    private var answer = true
+    private var answer = PostResult.SENT
+    private var respond: ((path: String, json: String) -> PostResult)? = null
     /** When set, every POST waits on it: the switch can flip while a request is in flight. */
-    private var gate: CompletableDeferred<Boolean>? = null
+    private var gate: CompletableDeferred<PostResult>? = null
     private val posts = mutableListOf<Pair<String, String>>()
     private var clock = 1_000_000_000_000L
     private val crashDir = File(context.cacheDir, "usage-test-crash").apply { deleteRecursively() }
     private val crashStore = CrashReportStore(crashDir, CrashMetadata("0.5.0", 400, 35)) { clock }
     private val prefs = context.getSharedPreferences("usage-test", Context.MODE_PRIVATE).apply { edit().clear().commit() }
     private val usage = newUsage()
-    private fun newUsage() = Usage(prefs, { on }, { path, json -> posts += path to json; gate?.await() ?: answer }, CoroutineScope(Dispatchers.Unconfined),
+    private fun newUsage() = Usage(prefs, { on }, { path, json -> posts += path to json; gate?.await() ?: respond?.invoke(path, json) ?: answer }, CoroutineScope(Dispatchers.Unconfined),
         "0.5.0", 400, 35, { listOf("set.theme.dark", UsageKeys.brand("Samsung"), "sdk:35") }, object : Usage.Crashes {
             override fun pending() = crashStore.pending()
             override fun delete() = crashStore.deleteReports()
@@ -51,14 +73,14 @@ class UsageTest {
     @Test fun optingBackInKeepsTheSuccessfulUtcDayButClearsEverythingElse() = runBlocking {
         usage.sendDaily()
         usage.count(UsageKeys.PASTE)
-        answer = false
+        answer = PostResult.TRY_LATER
         usage.failed(Report.DOWNLOAD, "Failed", link, null)
         crashStore.record(Thread.currentThread(), IllegalStateException())
         on = false; usage.clear(); on = true
         assertEquals(setOf("usage_day"), prefs.all.keys)
         assertTrue(usage.queued().isEmpty())
         assertNull(crashStore.pending())
-        answer = true
+        answer = PostResult.SENT
         usage.sendDaily()
         assertEquals(1, usagePosts().size)
         clock = (clock / 86_400_000L + 1) * 86_400_000L
@@ -70,14 +92,14 @@ class UsageTest {
 
     @Test fun unsendableCrashIsDeletedAndQueuedFailuresStillFlush() = runBlocking {
         usage.sendDaily()
-        answer = false
+        answer = PostResult.TRY_LATER
         usage.failed(Report.DOWNLOAD, "Failed", link, null)
         val pending = usage.queued().single()
         crashStore.record(Thread.currentThread(), IllegalStateException())
         val crashFile = crashDir.listFiles()!!.single()
         crashFile.writeText("https://example.com/private crash message")
         assertNotNull(crashStore.pending())
-        answer = true; posts.clear()
+        answer = PostResult.SENT; posts.clear()
         usage.sendDaily()
         assertFalse(crashFile.exists())
         assertNull(crashStore.pending())
@@ -87,11 +109,11 @@ class UsageTest {
 
     @Test fun countersResetOnlyAfterTheInboxAccepted() = runBlocking {
         usage.count(UsageKeys.SHARE); usage.count(UsageKeys.SHARE); usage.site(link)
-        answer = false
+        answer = PostResult.TRY_LATER
         usage.sendDaily()
         assertEquals(mapOf(UsageKeys.SHARE to 2, "site:example.com" to 1, "active" to 1, "set.theme.dark" to 1,
             "brand:samsung" to 1, "sdk:35" to 1), counts(usagePosts().single()))
-        answer = true
+        answer = PostResult.SENT
         usage.sendDaily()
         assertEquals(2, counts(usagePosts()[1])[UsageKeys.SHARE]) // Kept after the failed POST.
         posts.clear()
@@ -126,10 +148,10 @@ class UsageTest {
 
     @Test fun crashIsSentOnceThenItsFileIsDeleted() = runBlocking {
         crashStore.record(Thread.currentThread(), IllegalStateException())
-        answer = false
+        answer = PostResult.TRY_LATER
         usage.sendDaily()
         assertNotNull(crashStore.pending()) // Kept for the next day.
-        answer = true
+        answer = PostResult.SENT
         usage.sendDaily()
         val crash = posts.last { it.first == InboxClient.REPORT }.second.let(::JSONObject)
         assertEquals("crash", crash.getString("kind"))
@@ -146,10 +168,10 @@ class UsageTest {
         assertEquals("download", sent.getString("stage"))
         assertEquals("example.com", sent.getString("site"))
         assertTrue(usage.queued().isEmpty())
-        answer = false
+        answer = PostResult.TRY_LATER
         usage.failed(Report.OPTIONS, "Unsupported", link, null)
         assertEquals(1, usage.queued().size)
-        answer = true; posts.clear()
+        answer = PostResult.SENT; posts.clear()
         usage.sendDaily()
         assertEquals("Unsupported", posts.filter { it.first == InboxClient.REPORT }.single().second.let(::JSONObject).getString("code"))
         assertTrue(usage.queued().isEmpty())
@@ -163,10 +185,10 @@ class UsageTest {
         val sent = JSONObject(posts.single().second)
         assertEquals("AdultWrongList", sent.getString("code")); assertEquals("options", sent.getString("stage"))
         assertEquals(link, sent.getString("link")); assertEquals("failure", sent.getString("kind"))
-        answer = false; posts.clear()
+        answer = PostResult.TRY_LATER; posts.clear()
         usage.consentedFailure(Report.OPTIONS, "AdultWrongYtdlp", link, null)
         usage.clear()
-        answer = true; posts.clear()
+        answer = PostResult.SENT; posts.clear()
         usage.sendDaily()
         assertEquals(listOf("AdultWrongYtdlp"), posts.map { JSONObject(it.second).getString("code") })
         posts.clear()
@@ -180,10 +202,10 @@ class UsageTest {
             "0.5.0", 400, 35, { emptyList() }, object : Usage.Crashes {
                 override fun pending() = null; override fun delete() {}; override fun engineVersion() = null
             }, now = { clock }, onConsentedQueued = { asked++ })
-        on = false; answer = false
+        on = false; answer = PostResult.TRY_LATER
         tapped.consentedFailure(Report.OPTIONS, "AdultWrongList", link, null)
         assertEquals(1, asked)
-        answer = true; posts.clear()
+        answer = PostResult.SENT; posts.clear()
         tapped.count(UsageKeys.PASTE)
         tapped.sendConsentedOnly()
         assertEquals(listOf(InboxClient.REPORT), posts.map { it.first })
@@ -191,9 +213,9 @@ class UsageTest {
     }
 
     @Test fun tappedReportsCountTowardTheDailyRunLimit() = runBlocking {
-        repeat(5) { answer = false; usage.consentedFailure(Report.OPTIONS, "AdultWrongList", "$link$it", null) }
+        repeat(5) { answer = PostResult.TRY_LATER; usage.consentedFailure(Report.OPTIONS, "AdultWrongList", "$link$it", null) }
         repeat(8) { usage.failed(Report.DOWNLOAD, "Failed", "$link$it", null) }
-        answer = true; posts.clear()
+        answer = PostResult.SENT; posts.clear()
         usage.sendDaily()
         assertTrue("posts ${posts.size}", posts.size <= Usage.MAX_POSTS)
     }
@@ -235,7 +257,7 @@ class UsageTest {
     @Test fun simultaneousFailuresShareTheDailyReportBudget() = runBlocking {
         gate = CompletableDeferred()
         repeat(25) { usage.failed(Report.DOWNLOAD, "Failed", link, null) }
-        gate!!.complete(true)
+        gate!!.complete(PostResult.SENT)
         assertEquals(20, posts.count { it.first == InboxClient.REPORT })
         assertEquals(5, usage.queued().size)
     }
@@ -257,7 +279,7 @@ class UsageTest {
         gate = CompletableDeferred()
         val first = CoroutineScope(Dispatchers.Unconfined).launch { usage.sendDaily() }
         val second = CoroutineScope(Dispatchers.Unconfined).launch { usage.sendDaily() }
-        gate!!.complete(true)
+        gate!!.complete(PostResult.SENT)
         first.join(); second.join()
         assertEquals(1, usagePosts().size)
     }
@@ -280,15 +302,15 @@ class UsageTest {
         val sending = CoroutineScope(Dispatchers.Unconfined).launch { usage.sendDaily() }
         on = false; usage.clear(); on = true
         crashStore.record(Thread.currentThread(), IllegalArgumentException())
-        gate!!.complete(true); sending.join()
+        gate!!.complete(PostResult.SENT); sending.join()
         assertTrue(crashStore.pending()!!.contains("IllegalArgumentException"))
     }
 
     @Test fun laterSameDayRunFlushesOfflineReportsWithoutAnotherSnapshot() = runBlocking {
         usage.sendDaily()
-        answer = false
+        answer = PostResult.TRY_LATER
         usage.failed(Report.DOWNLOAD, "Failed", link, null)
-        answer = true; posts.clear()
+        answer = PostResult.SENT; posts.clear()
         usage.sendDaily()
         assertTrue(usagePosts().isEmpty())
         assertEquals(1, posts.count { it.first == InboxClient.REPORT })
@@ -299,15 +321,15 @@ class UsageTest {
         gate = CompletableDeferred()
         usage.failed(Report.DOWNLOAD, "Failed", link, null)
         on = false; usage.clear(); on = true
-        gate!!.complete(true)
+        gate!!.complete(PostResult.SENT)
         assertTrue(prefs.all.isEmpty())
     }
 
     @Test fun unsentCountsAndReportsAreDroppedAfterSevenDays() = runBlocking {
-        answer = false
+        answer = PostResult.TRY_LATER
         usage.count(UsageKeys.SHARE)
         usage.failed(Report.DOWNLOAD, "Failed", link, null)
-        clock += Usage.MAX_AGE_MS + 1; posts.clear(); answer = true
+        clock += Usage.MAX_AGE_MS + 1; posts.clear(); answer = PostResult.SENT
         usage.sendDaily()
         assertNull(counts(usagePosts().single())[UsageKeys.SHARE])
         assertTrue(posts.none { it.first == InboxClient.REPORT })
@@ -394,37 +416,37 @@ class UsageTest {
         gate = CompletableDeferred()
         usage.failed(Report.DOWNLOAD, "Failed", link, null)
         on = false; usage.clear()
-        gate!!.complete(false)
+        gate!!.complete(PostResult.TRY_LATER)
         assertTrue(usage.queued().isEmpty())
         assertTrue(prefs.all.isEmpty())
     }
 
     @Test fun switchingOffDuringTheDailySendStopsItAndKeepsNothing() = runBlocking {
         usage.count(UsageKeys.SHARE)
-        answer = false; usage.failed(Report.DOWNLOAD, "Failed", link, null); answer = true
+        answer = PostResult.TRY_LATER; usage.failed(Report.DOWNLOAD, "Failed", link, null); answer = PostResult.SENT
         crashStore.record(Thread.currentThread(), IllegalStateException())
         gate = CompletableDeferred(); posts.clear()
         val run = CoroutineScope(Dispatchers.Unconfined).launch { usage.sendDaily() }
         assertEquals(listOf(InboxClient.USAGE), posts.map { it.first })
         on = false; usage.clear()
-        gate!!.complete(true); run.join()
+        gate!!.complete(PostResult.SENT); run.join()
         assertEquals(1, posts.size) // Neither the crash nor the queued report went out.
         assertTrue(prefs.all.isEmpty())
         assertNull(crashStore.pending())
     }
 
     @Test fun refusedPostsUseNoDailySlotAndADailyRunStaysUnderTheInboxLimit() = runBlocking {
-        answer = false
+        answer = PostResult.TRY_LATER
         repeat(Usage.MAX_REPORTS) { usage.failed(Report.DOWNLOAD, "Failed", link, null) }
         assertEquals(Usage.MAX_REPORTS, usage.queued().size)
-        answer = true; posts.clear()
+        answer = PostResult.SENT; posts.clear()
         usage.failed(Report.DOWNLOAD, "Unsupported", link, null)
         assertEquals(1, posts.size) // The refused posts burned no slot.
         posts.clear()
         usage.sendDaily()
         assertEquals(Usage.MAX_POSTS, posts.size)
         assertEquals(Usage.MAX_REPORTS - (Usage.MAX_POSTS - 1), usage.queued().size)
-        answer = false; posts.clear()
+        answer = PostResult.TRY_LATER; posts.clear()
         usage.sendDaily()
         assertEquals(1, posts.size) // Same-day usage is skipped; the first refused queued report ends the run.
     }
@@ -437,5 +459,99 @@ class UsageTest {
         assertEquals(Usage.MAX_SITES, sent.keys.count { it.startsWith(UsageKeys.SITE) })
         assertEquals(5, sent[UsageKeys.SITE_OTHER])
         assertEquals(2, sent["site:site0.com"])
+    }
+
+    @Test @Config(application = ConsentedWorkerApplication::class)
+    fun consentedWorkerDrops400AndRetries503() = runBlocking {
+        val app = context as ConsentedWorkerApplication
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder()
+            .setWorkerFactory(object : WorkerFactory() {
+                override fun createWorker(context: Context, name: String, params: WorkerParameters) =
+                    object : Worker(context, params) { override fun doWork() = Result.success() }
+            }).build())
+        val code = AtomicInteger(503)
+        val client = OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code.get()).message("test")
+                .body("".toResponseBody()).build()
+        }.build()
+        try {
+            app.reportsOverride = InboxClient(client, "test")
+            app.usageStore.consentedFailure(Report.OPTIONS, "AdultWrongList", link, null)
+            withTimeout(5000) { app.scope.coroutineContext[Job]!!.children.toList().forEach { it.join() } }
+            assertTrue(app.usageStore.hasConsented())
+            val retryResult = withTimeout(5000) { TestListenableWorkerBuilder<ConsentedReportWorker>(app).build().doWork() }
+            assertEquals(ListenableWorker.Result.retry(), retryResult)
+            assertTrue(app.usageStore.hasConsented())
+            code.set(400)
+            val successResult = withTimeout(5000) { TestListenableWorkerBuilder<ConsentedReportWorker>(app).build().doWork() }
+            // Refused: no more quick retries, but the tapped report waits for a fixed server.
+            assertEquals(ListenableWorker.Result.success(), successResult)
+            assertTrue(app.usageStore.hasConsented())
+            code.set(204)
+            assertEquals(ListenableWorker.Result.success(), withTimeout(5000) { TestListenableWorkerBuilder<ConsentedReportWorker>(app).build().doWork() })
+            assertFalse(app.usageStore.hasConsented())
+        } finally {
+            app.scope.cancel()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
+    @Test fun refusedConsentedReportWaitsAndLaterOnesStillSend() = runBlocking {
+        var asked = 0
+        val tapped = Usage(prefs, { on }, { path, json -> posts += path to json; respond?.invoke(path, json) ?: answer },
+            CoroutineScope(Dispatchers.Unconfined), "0.5.0", 400, 35, { emptyList() }, object : Usage.Crashes {
+                override fun pending() = null; override fun delete() {}; override fun engineVersion() = null
+            }, now = { clock }, onConsentedQueued = { asked++ })
+        on = false
+        answer = PostResult.REFUSED
+        tapped.consentedFailure(Report.OPTIONS, "AdultWrongList", link, null)
+        assertTrue(tapped.hasConsented())
+        answer = PostResult.TRY_LATER
+        tapped.consentedFailure(Report.OPTIONS, "AdultWrongYtdlp", "$link/2", null)
+        posts.clear()
+        respond = { _, json -> if (JSONObject(json).getString("code") == "AdultWrongList") PostResult.REFUSED else PostResult.SENT }
+        // The refused one neither blocks the next nor asks for a quick retry, and it stays.
+        assertFalse(tapped.sendConsentedOnly())
+        assertEquals(listOf("AdultWrongList", "AdultWrongYtdlp"), posts.map { JSONObject(it.second).getString("code") })
+        assertTrue(tapped.hasConsented())
+        respond = { _, _ -> PostResult.SENT }
+        assertFalse(tapped.sendConsentedOnly())
+        assertFalse(tapped.hasConsented())
+    }
+
+    @Test fun queuedAutomaticFailureDropsOnRefusedAndKeepsOnTryLater() = runBlocking {
+        usage.sendDaily()
+        answer = PostResult.REFUSED
+        usage.failed(Report.DOWNLOAD, "Failed", link, null)
+        assertTrue(usage.queued().isEmpty())
+        answer = PostResult.TRY_LATER
+        usage.failed(Report.DOWNLOAD, "Failed", "$link/1", null)
+        usage.failed(Report.OPTIONS, "Unsupported", "$link/2", null)
+        assertEquals(2, usage.queued().size)
+        posts.clear()
+        usage.sendDaily()
+        assertEquals(1, posts.size)
+        assertEquals(2, usage.queued().size) // 503 / try-later keeps both queued.
+        posts.clear()
+        respond = { _, json -> if (JSONObject(json).getString("code") == "Failed") PostResult.REFUSED else PostResult.SENT }
+        usage.sendDaily()
+        assertEquals(listOf("Failed", "Unsupported"), posts.map { JSONObject(it.second).getString("code") })
+        assertTrue(usage.queued().isEmpty())
+        assertEquals(1, prefs.getInt("slots", 0)) // The refused report burned no daily slot.
+    }
+
+    @Test fun refusedCrashReportIsDeletedAndQueuedFailuresStillFlush() = runBlocking {
+        usage.sendDaily()
+        answer = PostResult.TRY_LATER
+        usage.failed(Report.OPTIONS, "Unsupported", link, null)
+        crashStore.record(Thread.currentThread(), IllegalStateException())
+        posts.clear()
+        respond = { _, json -> if (JSONObject(json).getString("kind") == "crash") PostResult.REFUSED else PostResult.SENT }
+        usage.sendDaily()
+        assertNull(crashStore.pending())
+        assertEquals(listOf("crash", "failure"), posts.map { JSONObject(it.second).getString("kind") })
+        assertTrue(usage.queued().isEmpty())
     }
 }

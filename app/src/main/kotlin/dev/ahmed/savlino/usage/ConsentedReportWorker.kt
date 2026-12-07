@@ -9,7 +9,7 @@ import dev.ahmed.savlino.jobs.NezzelApplication
 class ConsentedReportWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val usage = (applicationContext as NezzelApplication).usageStore
-        usage.sendConsentedOnly()
-        return if (usage.hasConsented()) Result.retry() else Result.success()
+        // A refused report stays for the daily send but never keeps this job retrying (it did for days on 0.6.0-rc4).
+        return if (usage.sendConsentedOnly()) Result.retry() else Result.success()
     }
 }
