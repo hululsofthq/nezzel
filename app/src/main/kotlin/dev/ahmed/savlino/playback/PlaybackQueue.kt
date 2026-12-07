@@ -116,12 +116,12 @@ class PlaybackQueue internal constructor(
         if (sources.any { !validQueueUri(it.uri) }) return@command QueueResult.INVALID_SOURCE
         val ordered = if (shuffle) sources.shuffled() else sources
         val first = ordered.first()
+        checkpointFile(player)?.join()
         val position = resumeWrites.withLock {
             environment.resume.position(savedItem(first.uri), first.size, first.durationMillis ?: 0)
         }
         val target = activePlayer() ?: return@command QueueResult.START_FAILED
         environment.videoOwner?.pause()
-        checkpointFile(target)
         val entries = ordered.map { entry(it.uri) }
         install(target, entries, 0, position)
         target.play()
@@ -178,8 +178,8 @@ class PlaybackQueue internal constructor(
     suspend fun clear(): QueueResult = command {
         checkpointFile(player)
         loadedOnPlayer = false
-        stop?.invoke()
         updateDormant(QueueSnapshot())
+        stop?.invoke()
         if (latestWrite?.await() == false) QueueResult.STORAGE_FAILED else QueueResult.OK
     }
 
@@ -263,8 +263,8 @@ class PlaybackQueue internal constructor(
             if (!committed) {
                 handoff = null
                 loadedOnPlayer = false
-                stop?.invoke()
                 updateDormant(before)
+                stop?.invoke()
             }
         }
     }
@@ -281,12 +281,13 @@ class PlaybackQueue internal constructor(
         mutableState.value = mutableState.value.copy(lastIssue = QueueIssue(snapshot().currentId, QueueResult.START_FAILED))
     }
 
-    internal fun detach() {
-        val target = player ?: return
-        if (loadedOnPlayer && handoff == null) {
-            checkpointFile(target)
+    internal fun detach(): Job? {
+        val target = player ?: return null
+        val resumeWrite = if (loadedOnPlayer && handoff == null) {
+            val checkpoint = checkpointFile(target)
             publish(target)
-        }
+            checkpoint
+        } else null
         target.removeListener(listener)
         player = null
         stop = null
@@ -297,6 +298,17 @@ class PlaybackQueue internal constructor(
         metadataJob?.cancel(); metadataJob = null; metadataId = null; oldArtworkId = null
         connection?.let(MediaController::releaseFuture); connection = null
         showDormant(snapshot(), playback = mutableState.value.playback.takeIf { it == PlaybackState.Ended })
+        val write = latestWrite
+        if (write == null && resumeWrite == null) return null
+        val expected = revision
+        return environment.scope.launch {
+            // A newer edit already has its own write. Never retry an older snapshot over it.
+            if (write?.await() == false && revision == expected) {
+                persist()
+                latestWrite?.await()
+            }
+            resumeWrite?.join()
+        }
     }
 
     private suspend fun activePlayer(): Player? {
@@ -358,10 +370,10 @@ class PlaybackQueue internal constructor(
         if (target != null && removingCurrent && issue == null) checkpointFile(target)
         if (target == null || (removingCurrent && successor == null)) {
             loadedOnPlayer = false
-            stop?.invoke()
             val left = current.entries.toMutableList().apply { removeAt(index) }
             updateDormant(QueueSnapshot(left, if (removingCurrent) successor?.id else current.currentId,
                 if (removingCurrent) 0 else current.positionMs))
+            stop?.invoke()
         } else {
             edit {
                 target.removeMediaItem(index)
@@ -393,8 +405,8 @@ class PlaybackQueue internal constructor(
                 saveFile(target.currentMediaItem, 0, 0, completed = true)
                 loadedOnPlayer = false
                 val ended = snapshot().copy(currentId = null, positionMs = 0)
-                stop?.invoke()
                 updateDormant(ended, PlaybackState.Ended)
+                stop?.invoke()
             }
         }
     }
@@ -448,16 +460,16 @@ class PlaybackQueue internal constructor(
         }
     }
 
-    private fun checkpointFile(target: Player?) {
-        if (!loadedOnPlayer || handoff != null || target == null || target.playerError != null) return
-        saveFile(target.currentMediaItem, target.currentPosition, fileDuration, completed = false)
+    private fun checkpointFile(target: Player?): Job? {
+        if (!loadedOnPlayer || handoff != null || target == null || target.playerError != null) return null
+        return saveFile(target.currentMediaItem, target.currentPosition, fileDuration, completed = false)
     }
 
-    private fun saveFile(media: MediaItem?, position: Long, duration: Long, completed: Boolean) {
-        val uri = media?.localConfiguration?.uri ?: return
-        if (!completed && position <= 0) return
+    private fun saveFile(media: MediaItem?, position: Long, duration: Long, completed: Boolean): Job? {
+        val uri = media?.localConfiguration?.uri ?: return null
+        if (!completed && position <= 0) return null
         val item = savedItem(uri)
-        environment.scope.launch {
+        return environment.scope.launch {
             resumeWrites.withLock {
                 val size = environment.sizeOf(item)
                 if (completed) environment.resume.clear(item, size)
@@ -491,9 +503,13 @@ class PlaybackQueue internal constructor(
         val expected = ++revision
         latestWrite = environment.scope.async {
             store.write(expected, snapshot).also { success ->
-                if (!success && revision == expected) {
-                    lastSnapshot = null
-                    mutableState.value = mutableState.value.copy(lastIssue = QueueIssue(snapshot.currentId, QueueResult.STORAGE_FAILED))
+                if (revision == expected) {
+                    if (!success) {
+                        lastSnapshot = null
+                        mutableState.value = mutableState.value.copy(lastIssue = QueueIssue(snapshot.currentId, QueueResult.STORAGE_FAILED))
+                    } else if (mutableState.value.lastIssue?.reason == QueueResult.STORAGE_FAILED) {
+                        mutableState.value = mutableState.value.copy(lastIssue = null)
+                    }
                 }
             }
         }

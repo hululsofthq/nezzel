@@ -31,6 +31,40 @@ import org.robolectric.annotation.Config
 class PlaybackQueueTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun playAllUsesTheLivePositionWhenTheFirstFileIsAlreadyPlaying() = queueTest {
+        val (queue, player) = startQueue(size = 10)
+        val first = savedAudio(1).copy(size = 10)
+        val second = savedAudio(2)
+        assertEquals(QueueResult.OK, queue.playAll(listOf(first, second)))
+        shadowOf(Looper.getMainLooper()).idle()
+        player.at(42_500)
+
+        assertEquals(QueueResult.OK, queue.playAll(listOf(first, second)))
+        assertEquals(42_500L, player.currentPosition)
+    }
+
+    @Test fun detachWaitsForOneRetryOfTheFinalCheckpoint() = queueTest {
+        val file = File(temp.root, "retry.json")
+        var attempts = 0
+        val store = object : PlaybackQueueStore(file) {
+            override suspend fun write(revision: Long, snapshot: QueueSnapshot): Boolean {
+                if (snapshot.positionMs == 17_500L && ++attempts == 1) return false
+                return super.write(revision, snapshot)
+            }
+        }
+        val (queue, player) = startQueue(file, store = store)
+        assertEquals(QueueResult.OK, queue.playAll(listOf(savedAudio(1), savedAudio(2))))
+        shadowOf(Looper.getMainLooper()).idle()
+        val entries = queue.state.value.entries
+        player.at(17_500)
+
+        checkNotNull(queue.detach()).join()
+
+        assertEquals(2, attempts)
+        assertEquals(QueueSnapshot(entries, entries.first().id, 17_500), PlaybackQueueStore(file).read())
+        assertNull(queue.state.value.lastIssue)
+    }
+
     @Test fun editsUseOccurrencesAndKeepTheActivePosition() = queueTest {
         val (queue, player) = startQueue()
         assertEquals(QueueResult.OK, queue.playAll(listOf(savedAudio(1), savedAudio(2))))
@@ -132,12 +166,16 @@ class PlaybackQueueTest {
         assertFalse(player.isPlaying)
     }
 
-    private fun startQueue(file: File = File(temp.root, "queue.json"), scheduler: PlaybackScheduler = ManualPlaybackScheduler(), size: Long? = null):
-        Triple<PlaybackQueue, RecordingPlayer, PlaybackEnvironment> {
+    private fun startQueue(
+        file: File = File(temp.root, "queue.json"),
+        scheduler: PlaybackScheduler = ManualPlaybackScheduler(),
+        size: Long? = null,
+        store: PlaybackQueueStore = PlaybackQueueStore(file),
+    ): Triple<PlaybackQueue, RecordingPlayer, PlaybackEnvironment> {
         val player = RecordingPlayer().apply { tracksFor = { audioTracks() } }
         val environment = PlaybackEnvironment(RuntimeEnvironment.getApplication(), scheduler = scheduler, sizeOf = { size })
         environment.foreground.value = true
-        val queue = PlaybackQueue(environment, PlaybackQueueStore(file))
+        val queue = PlaybackQueue(environment, store)
         queue.attach(player) { queue.detach(); player.stop() }
         return Triple(queue, player, environment)
     }

@@ -26,6 +26,7 @@ open class AudioPlaybackService : MediaSessionService() {
     internal var playbackSession: MediaSession? = null; private set
     internal var sessionCallback: MediaSession.Callback? = null; private set
     private var pausedTimeout: PlaybackCancellation? = null
+    internal var pendingStop: Job? = null; private set
     private var visibility: Job? = null
     private var stateObserver: Job? = null
     private var inForeground = false
@@ -62,6 +63,7 @@ open class AudioPlaybackService : MediaSessionService() {
 
     /** A bound controller can keep this instance alive past shutdown; the next owned open starts it again. */
     private fun start() {
+        pendingStop?.cancel(); pendingStop = null
         stopped = false; backgroundCounted = false; openId = ""; inForeground = environment.foreground.value
         val strings = dev.ahmed.savlino.locale.AppLocale.localized(this)
         val raw = environment.playerFactory.create(this, true)
@@ -79,7 +81,7 @@ open class AudioPlaybackService : MediaSessionService() {
                 val viewer = viewerController(controller)
                 return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
                     .setAvailableSessionCommands(if (viewer) SessionCommands.Builder().build() else QUEUE_SESSION_COMMANDS)
-                    .setAvailablePlayerCommands(if (viewer) Player.Commands.EMPTY else queueTransportCommands())
+                    .setAvailablePlayerCommands(queuePlayerCommands(controller))
                     .build()
             }
 
@@ -136,7 +138,7 @@ open class AudioPlaybackService : MediaSessionService() {
             @Suppress("OVERRIDE_DEPRECATION")
             override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
                 if (queue != null) {
-                    if (viewerController(controller) || !queueTransportCommands().contains(playerCommand) ||
+                    if (!queuePlayerCommands(controller).contains(playerCommand) ||
                         (queue?.isHandingOff == true && playerCommand != Player.COMMAND_STOP))
                         return SessionError.ERROR_PERMISSION_DENIED
                     if (playerCommand == Player.COMMAND_PLAY_PAUSE && !session.player.playWhenReady) environment.videoOwner?.pause()
@@ -172,6 +174,12 @@ open class AudioPlaybackService : MediaSessionService() {
     private fun viewerController(controller: MediaSession.ControllerInfo) =
         policy.owns(controller) && controller.connectionHints.getBoolean(PlaybackControllerPolicy.VIEWER)
 
+    private fun queuePlayerCommands(controller: MediaSession.ControllerInfo): Player.Commands {
+        if (viewerController(controller)) return Player.Commands.EMPTY
+        // Media3 creates its notification controller in this process and uses it for the shared platform session.
+        return PlaybackControllerPolicy.queueTransportCommands(includeMetadata = policy.owns(controller))
+    }
+
     internal fun closeLegacy(open: String) {
         if (queue == null && openId == open) shutdown()
     }
@@ -198,7 +206,7 @@ open class AudioPlaybackService : MediaSessionService() {
             val viewer = viewerController(controller)
             session.setAvailableCommands(controller,
                 if (viewer) SessionCommands.Builder().build() else PlaybackControllerPolicy.QUEUE_SESSION_COMMANDS,
-                if (viewer) Player.Commands.EMPTY else PlaybackControllerPolicy.queueTransportCommands())
+                queuePlayerCommands(controller))
         }
         session.setMediaButtonPreferences(session.mediaButtonPreferences.filter { it.sessionCommand?.customAction == STOP })
         explicit.attach(raw, ::shutdown)
@@ -251,8 +259,8 @@ open class AudioPlaybackService : MediaSessionService() {
         stateObserver?.cancel(); stateObserver = null
         if (environment.audioState.value !is PlaybackState.Failed) environment.audioState.value = PlaybackState.Ended
         playback?.checkpoint()
-        queue?.detach(); queue = null
-        pauseAllPlayersAndStopSelf()
+        val flush = queue?.detach(); queue = null
+        if (flush == null) pauseAllPlayersAndStopSelf() else rawPlayer?.pause()
         val player = playbackSession?.player
         // A session is only added once a controller connects; removing an unadded one throws.
         playbackSession?.let { if (isSessionAdded(it)) removeSession(it); it.release() }; playbackSession = null
@@ -262,9 +270,13 @@ open class AudioPlaybackService : MediaSessionService() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
         if (environment.audioService === this) environment.audioService = null
-        stopSelf()
+        if (flush == null) stopSelf()
+        else pendingStop = environment.scope.launch {
+            flush.join()
+            if (stopped && !destroyed) stopSelf()
+        }
     }
-    override fun onDestroy() { destroyed = true; shutdown(); super.onDestroy() }
+    override fun onDestroy() { destroyed = true; shutdown(); pendingStop?.cancel(); super.onDestroy() }
     companion object {
         const val CHANNEL = "playback"
         const val NOTIFICATION = 7401

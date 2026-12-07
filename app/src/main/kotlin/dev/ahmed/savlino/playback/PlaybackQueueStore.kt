@@ -20,7 +20,7 @@ internal data class QueueSnapshot(
 )
 
 /** Single application instance. Revisions also fence a delayed checkpoint after Clear. */
-internal class PlaybackQueueStore(private val file: File) {
+internal open class PlaybackQueueStore(private val file: File) {
     private val io = Dispatchers.IO.limitedParallelism(1)
     private var lastRevision = 0L
 
@@ -48,7 +48,7 @@ internal class PlaybackQueueStore(private val file: File) {
         }
     }
 
-    suspend fun write(revision: Long, snapshot: QueueSnapshot): Boolean = withContext(io) {
+    open suspend fun write(revision: Long, snapshot: QueueSnapshot): Boolean = withContext(io) {
         if (revision <= lastRevision) return@withContext true
         lastRevision = revision
         val temp = File(file.parentFile, file.name + ".tmp")
