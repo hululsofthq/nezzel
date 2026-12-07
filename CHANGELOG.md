@@ -10,7 +10,6 @@ Version entries describe existing builds, not public APK availability.
 
 - Statuses: time blocks, a New filter, video length and sound filters, and sorting by newest, longest or biggest.
 - Statuses: the same status posted several times shows once, with a ×N mark.
-- Statuses: your own named collections.
 - Statuses: an optional archive (off by default) that keeps statuses 1, 3 or 7 days after WhatsApp removes them, within a space limit you choose.
 - Viewer: position and time under the top bar.
 - Adult sites are not downloaded; a short message explains it.
