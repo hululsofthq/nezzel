@@ -36,4 +36,5 @@
     <string name="collections_delete_yes">حذف المجموعة</string>
     <string name="collections_cancel">إلغاء</string>
     <string name="collections_remove">إزالة من المجموعة</string>
+    <string name="statuses_kept">في الأرشيف</string>
 </resources>

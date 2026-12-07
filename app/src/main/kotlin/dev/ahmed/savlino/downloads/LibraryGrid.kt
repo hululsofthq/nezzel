@@ -54,6 +54,7 @@ internal val SavedMedia.inViewer get() = kind == SavedMediaKind.IMAGE || kind ==
 
 internal fun viewerItems(items: List<SavedMedia>) = items.filter { it.inViewer }
     .map { ViewerItem(it.uri, it.kind == SavedMediaKind.VIDEO, it.mimeType, it.durationMillis, isAudio = it.kind == SavedMediaKind.AUDIO,
+        timeMillis = it.addedSeconds.takeIf { s -> s > 0 }?.times(1000),
         resumePolicy = dev.ahmed.savlino.playback.ResumePolicy.SAVED) } // Saved files remember where you stopped; status copies stay session-only.
 
 /** Grid or list for the current filter, remembered per filter. */

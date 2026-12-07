@@ -12,6 +12,7 @@ import dev.ahmed.savlino.statuses.StatusLibrary
 import dev.ahmed.savlino.statuses.StatusSaveResult
 import dev.ahmed.savlino.statuses.StatusSaver
 import dev.ahmed.savlino.statuses.StatusSource
+import dev.ahmed.savlino.statuses.addStatuses
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -26,6 +27,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 
 enum class StatusFilter { ALL, PHOTOS, VIDEOS }
+
+/** The opt-in archive as the tab sees it: copies after each scan, and the kept statuses whose live twin is gone. */
+interface KeptStatuses {
+    /** The person turned the archive on; off, the tab shows and copies nothing. */
+    val on: Boolean
+    suspend fun copy(items: List<StatusItem>): Int
+    fun gone(live: List<StatusItem>): List<StatusItem>
+}
+
+val LocalKeptStatuses = androidx.compose.runtime.staticCompositionLocalOf<KeptStatuses?> { null }
 
 /** One account card: [preview] holds at most [PREVIEW_COUNT] items, newest first. */
 /**
@@ -64,6 +75,9 @@ sealed interface StatusEvent {
     data class Batch(val saved: Int, val notSaved: Int, val noSpace: Boolean = false) : StatusEvent
     data class Gone(val count: Int) : StatusEvent
     data object NoSpace : StatusEvent
+    /** Added to a collection: [added] new there (some may have been there already). */
+    data class Collected(val added: Int, val name: String) : StatusEvent
+    data object CollectFailed : StatusEvent
     /** Nothing saved and nothing else to blame: [items] can be tried again. */
     data class Failed(val items: List<StatusItem>) : StatusEvent
     /** The picked folder held no statuses: open the picker again. */
@@ -77,7 +91,7 @@ sealed interface StatusEvent {
  */
 class StatusesState(private val library: StatusLibrary?, private val scope: CoroutineScope, opened: StatusSource? = null,
                     private val visits: StatusVisits? = null, private val factsReader: StatusFactsReader? = null,
-                    private val duplicates: StatusDuplicateFinder? = null) {
+                    private val duplicates: StatusDuplicateFinder? = null, private val archive: KeptStatuses? = null) {
     /**
      * With [visits], new means newer than what an earlier visit showed of that account; the mark moves only when a
      * visit ends, so it holds for the whole visit and a killed process loses nothing. No earlier visit: nothing is
@@ -253,6 +267,8 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         library?.markDone(item)
     }
     fun closePreview() { preview = null; previewOrder = emptyList() }
+    /** The status the viewer closed on: the grid brings it into view, then clears this. */
+    var reveal by mutableStateOf<Uri?>(null)
     /** What Select all picks and Save N copies: shown, not saved, not already on its way. */
     private val selectable by derivedStateOf { visible.filter { !it.saved && it.uri !in pending } }
     private val selectableUris by derivedStateOf { selectable.mapTo(HashSet()) { it.uri } }
@@ -267,7 +283,8 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         val new = if (visits == null) item.isNew else marks[item.source].let { mark ->
             mark != null && (item.lastModifiedMillis ?: Long.MIN_VALUE) > mark
         }
-        val isNew = new && !saved
+        // A kept copy is from an earlier visit: never new.
+        val isNew = new && !saved && !item.archived
         val done = item.done || saved || item.uri in doneNow
         return if (saved == item.saved && isNew == item.isNew && done == item.done) item else item.copy(saved = saved, isNew = isNew, done = done)
     }
@@ -420,7 +437,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         loading?.cancel()
         loading = scope.launch {
             val savesBefore = savesDone
-            val loaded = library.load()
+            val loaded = withKept(library.load())
             loadedAt = android.os.SystemClock.elapsedRealtime()
             access = loaded
             pulling = false
@@ -453,6 +470,23 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
             recordSeen()
             countReady()
         }
+    }
+
+    /**
+     * With the archive on: copies this scan's statuses off the main thread, and lists the kept ones WhatsApp already deleted
+     * among the live ones, in time order. Off, the scan is shown as it is.
+     */
+    private suspend fun withKept(loaded: StatusAccess): StatusAccess {
+        val archive = archive ?: return loaded
+        if (loaded !is StatusAccess.Ready || !withContext(kotlinx.coroutines.Dispatchers.IO) { archive.on }) return loaded
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try { archive.copy(loaded.items) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+        }
+        val gone = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { archive.gone(loaded.items) }.getOrDefault(emptyList()) }
+        if (gone.isEmpty()) return loaded
+        val items = (loaded.items + gone).sortedByDescending { it.lastModifiedMillis ?: Long.MIN_VALUE }
+        val sources = loaded.sources + gone.map { it.source }.distinct().filter { it !in loaded.sources }
+        return loaded.copy(sources = sources, items = items)
     }
 
     // A visit is one stretch of the tab being shown. It lives here, not in the composition, so a rotation is the same visit.
@@ -552,6 +586,35 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
                 }
                 if (pending.isEmpty()) finishRun()
             }
+        }
+        saves += job
+        job.invokeOnCompletion { reservation.close(); saves -= job }
+    }
+
+    /**
+     * Adds [items] to collection [id]: unsaved ones are saved first by the normal path, one run at a time with the saves.
+     * The tiles show Saving meanwhile; a reload then shows them saved.
+     */
+    fun addToCollection(id: String, items: List<StatusItem>, store: dev.ahmed.savlino.statuses.StatusCollections, done: () -> Unit = {}) {
+        val library = library ?: return
+        val picked = items.distinctBy { it.uri }.filter { it.uri !in pending }
+        if (picked.isEmpty()) return
+        val uris = picked.map { it.uri }
+        pending = pending + uris
+        val reservation = StatusSaver.reserveSave()
+        val job = scope.launch {
+            val result = try {
+                copies.withLock { store.addStatuses(id, picked, library) }
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            pending = pending - uris.toSet()
+            val name = withContext(kotlinx.coroutines.Dispatchers.IO) { store.get(id)?.name }
+            if (result == null || name == null || (result.added == 0 && result.alreadyThere == 0)) channel.send(StatusEvent.CollectFailed)
+            else {
+                if (result.failed == 0) exitSelect() else selection = selection - uris.toSet()
+                channel.send(StatusEvent.Collected(result.added + result.alreadyThere, name))
+            }
+            done()
+            refresh()
         }
         saves += job
         job.invokeOnCompletion { reservation.close(); saves -= job }

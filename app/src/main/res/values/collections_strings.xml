@@ -28,4 +28,5 @@
     <string name="collections_delete_yes">Delete collection</string>
     <string name="collections_cancel">Cancel</string>
     <string name="collections_remove">Remove from collection</string>
+    <string name="statuses_kept">Kept</string>
 </resources>

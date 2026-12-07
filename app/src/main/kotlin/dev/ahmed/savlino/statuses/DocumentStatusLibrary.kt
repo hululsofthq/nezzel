@@ -128,7 +128,8 @@ class DocumentStatusLibrary(
             // The mark is written in here too: coming back from another dispatcher would drop the result of a cancelled caller.
             withContext(NonCancellable) {
                 copy(StatusSaveSource(item.uri, item.mimeType, item.sizeBytes, item.lastModifiedMillis), signal).also { result ->
-                    if (result is StatusSaveResult.Saved) withContext(io) {
+                    // A kept copy (app storage) has no document id: nothing to mark.
+                    if (result is StatusSaveResult.Saved && !item.archived) withContext(io) {
                         marks.markSaved(DocumentsContract.getDocumentId(item.uri), item.sizeBytes, item.lastModifiedMillis, result.uri)
                     }
                 }

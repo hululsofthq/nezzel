@@ -30,4 +30,5 @@
     <string name="collections_delete_yes">Supprimer la collection</string>
     <string name="collections_cancel">Annuler</string>
     <string name="collections_remove">Retirer de la collection</string>
+    <string name="statuses_kept">Conservé</string>
 </resources>

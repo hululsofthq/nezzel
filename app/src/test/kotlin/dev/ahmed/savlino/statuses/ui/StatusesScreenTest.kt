@@ -45,11 +45,13 @@ class StatusesScreenTest {
     @After fun close() { controller.pause().stop().destroy() }
 
     private val media = FakeStatusMedia()
-    private fun show(library: StatusLibrary?, duplicates: StatusDuplicateFinder = fixedDuplicates(emptyList())) {
+    private fun show(library: StatusLibrary?, duplicates: StatusDuplicateFinder = fixedDuplicates(emptyList()), kept: KeptStatuses? = null) {
         activity.setContent {
             NezzelTheme(ThemePref.Light, false) {
                 dev.ahmed.savlino.viewer.ViewerHost { CompositionLocalProvider(LocalStatusMedia provides media, LocalStatusFacts provides FakeStatusFacts(),
-                    LocalStatusDuplicates provides duplicates) { StatusesScreen(library, "en") } }
+                    LocalStatusDuplicates provides duplicates, LocalKeptStatuses provides kept,
+                    // Collection covers: synthetic too, never a real decode.
+                    dev.ahmed.savlino.viewer.LocalMediaPictures provides dev.ahmed.savlino.viewer.MediaPictures { _, _, _ -> null }) { StatusesScreen(library, "en") } }
             }
         }
         compose.waitForIdle()
@@ -159,7 +161,8 @@ class StatusesScreenTest {
     }
 
     @Test fun aQuickReturnToTheTabNeitherRescansNorReloadsThumbnails() {
-        val library = FakeStatusLibrary(ready(listOf(item(1, false), item(2, true))))
+        // Numbers no other test uses: the app's thumbnail cache outlives one test, and a cached tile is never decoded again.
+        val library = FakeStatusLibrary(ready(listOf(item(201, false), item(202, true))))
         var route by mutableStateOf("Statuses")
         activity.setContent {
             NezzelTheme(ThemePref.Light, false) {
@@ -512,5 +515,87 @@ class StatusesScreenTest {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(400)
         compose.onNode(hasTestTag("status-time-pill"), useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    /** The archive as the tab sees it: on or off, what it copied, and the kept statuses it lists as gone. */
+    private class FakeKept(override val on: Boolean, val kept: List<dev.ahmed.savlino.statuses.StatusItem>) : KeptStatuses {
+        val copied = java.util.concurrent.CopyOnWriteArrayList<dev.ahmed.savlino.statuses.StatusItem>()
+        override suspend fun copy(items: List<dev.ahmed.savlino.statuses.StatusItem>): Int { if (on) copied += items; return items.size }
+        override fun gone(live: List<dev.ahmed.savlino.statuses.StatusItem>) = kept
+    }
+    private fun keptItem() = item(50, false).copy(uri = android.net.Uri.parse("file:///data/kept/status-50"), archived = true)
+
+    @Test fun theViewerShowsTheStatusTimeAndClosingBringsItsTileBackIntoView() {
+        // Numbers no other test uses: thumbnails are cached app-wide by file.
+        show(FakeStatusLibrary(ready((301..340).map { item(it, false) })))
+        tiles(R.string.statuses_photo).onFirst().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(dev.ahmed.savlino.viewer.POSITION_TAG).assertTextContains(" · ", substring = true)
+        // The grid moved on below the viewer: closing on the first status scrolls back to it.
+        compose.onNode(hasScrollToIndexAction() and !hasAnyAncestor(viewer()), useUnmergedTree = true).performScrollToIndex(40)
+        compose.waitForIdle()
+        // The status opened is the one marked done.
+        val opened = hasContentDescription(s(R.string.statuses_done), substring = true) and hasClickAction()
+        compose.onNode(opened).assertDoesNotExist()
+        compose.onNodeWithContentDescription(s(R.string.viewer_close)).performClick()
+        compose.waitForIdle()
+        compose.onNode(opened).assertIsDisplayed()
+    }
+
+    @Test fun keptStatusesShowWithTheirMarkWhenTheArchiveIsOnAndCanBeSaved() {
+        val library = FakeStatusLibrary(ready())
+        val kept = FakeKept(true, listOf(keptItem()))
+        show(library, kept = kept)
+        compose.waitUntil(5_000) { kept.copied.isNotEmpty() }
+        assertEquals(9, kept.copied.size)
+        val keptTile = hasContentDescription(s(R.string.statuses_kept), substring = true) and hasClickAction()
+        compose.onNode(keptTile).performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNode(viewerSave()).performClick()
+        compose.waitForIdle()
+        assertTrue(library.saved.single().archived)
+    }
+
+    @Test fun anArchiveTurnedOffChangesNothing() {
+        val kept = FakeKept(false, listOf(keptItem()))
+        show(FakeStatusLibrary(ready()), kept = kept)
+        compose.onAllNodes(hasContentDescription(s(R.string.statuses_kept), substring = true)).assertCountEquals(0)
+        tiles(R.string.statuses_photo).assertCountEquals(4)
+        assertTrue(kept.copied.isEmpty())
+    }
+
+    @Test fun collectionsOpenFromTheBarAndSelectModeAddsToOne() {
+        val library = FakeStatusLibrary(ready())
+        // App storage outlives one test here: a collection of its own, the only one on screen.
+        val store = dev.ahmed.savlino.statuses.StatusCollections.create(activity)
+        store.collections().forEach { store.delete(it.id) }
+        val trip = store.create("Trip")!!
+        show(library)
+        compose.onNodeWithContentDescription(s(R.string.collections_open)).assertHeightIsAtLeast(48.dp).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(s(R.string.collections_title)).assertExists()
+        compose.onNodeWithContentDescription(s(R.string.collections_back)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(s(R.string.collections_title)).assertDoesNotExist()
+        assertFalse(activity.isFinishing)
+        tiles(R.string.statuses_photo).onFirst().performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_selected, 1, "1")).assertExists()
+        compose.onNodeWithContentDescription(s(R.string.collections_add_title)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("collections_sheet").assertExists()
+        compose.onAllNodesWithTag("collection-row").assertCountEquals(1)
+        compose.onNodeWithTag("collection-row").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.waitUntil(10_000) { library.saved.isNotEmpty() && store.get(trip.id)?.entries?.isNotEmpty() == true }
+        compose.waitForIdle()
+        // Saved first by the normal path: the entry points at the saved copy, never the status file.
+        assertEquals(1, library.saved.size)
+        val entry = store.get(trip.id)!!.entries.single()
+        assertEquals(item(2, false).uri.toString(), entry.statusKey)
+        assertEquals("content", entry.uri.scheme)
+        assertNotEquals(item(2, false).uri, entry.uri)
+        compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.collections_added, 1, "1", "\u2068Trip\u2069")).assertExists()
+        compose.onAllNodesWithText(activity.resources.getQuantityString(R.plurals.statuses_selected, 1, "1")).assertCountEquals(0)
     }
 }

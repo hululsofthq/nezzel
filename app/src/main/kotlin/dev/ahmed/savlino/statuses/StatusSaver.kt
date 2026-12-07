@@ -181,6 +181,12 @@ class StatusSaver(context: Context,
 
     private data class Metadata(val mimeType: String, val size: Long?, val modified: Long?)
     private fun metadata(uri: Uri, cancellation: CancellationSignal): Metadata? {
+        // A status kept by the archive: a file in app storage, saved out by the same path.
+        if (uri.scheme == "file") return File(uri.path ?: return null).takeIf { it.isFile }?.let { file ->
+            val extension = file.extension.lowercase(Locale.ROOT)
+            val mime = KNOWN_EXTENSIONS.entries.firstOrNull { it.value == extension }?.key ?: return null
+            Metadata(mime, file.length(), file.lastModified().takeIf { it > 0 })
+        }
         if (uri.scheme != "content") return null
         val columns = arrayOf(Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
         val cursor = try { resolver.query(uri, columns, null, null, null, cancellation) }
