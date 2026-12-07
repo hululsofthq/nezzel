@@ -37,6 +37,8 @@ internal class ViewerControls(shown: Boolean = true, speed: Float = 1f, speedFor
     var menuOpen by mutableStateOf(false)
     var volumeOpen by mutableStateOf(false)
     var scrubbing by mutableStateOf(false)
+    /** The current page is in listen mode: its listen page has its own bar, so the viewer's stays hidden. */
+    var listening by mutableStateOf(false)
     private var focused by mutableStateOf(emptySet<String>())
     var speed by mutableFloatStateOf(speed); private set
     var speedFor by mutableStateOf(speedFor); private set

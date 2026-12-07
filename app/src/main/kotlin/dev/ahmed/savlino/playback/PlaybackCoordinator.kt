@@ -216,6 +216,16 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
             }
         }
     }
+    /**
+     * Watch on the listen page: back to this video where the sound got to. The queue pauses and saves its spot first, then
+     * the video opens again and resumes from it, as any saved video does.
+     */
+    suspend fun watchAgain() {
+        val current = item ?: return
+        if (closed || tracker != null || !current.isVideo || current.isAudio) return
+        environment.queue.pauseForWatch()
+        if (item == current) play()
+    }
     /** Continue only after a natural audio end, through the viewer's own order, with no wrap or skipped media. */
     internal fun advanceAudio(items: List<ViewerItem>): ViewerItem? {
         val current = item ?: return null

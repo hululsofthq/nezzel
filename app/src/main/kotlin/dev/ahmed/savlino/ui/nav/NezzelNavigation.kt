@@ -133,7 +133,7 @@ fun NezzelNavigation(
         val measurer = rememberTextMeasurer()
         val direction = LocalLayoutDirection.current
         val labelSize = remember(labels, labelStyle, measurer, direction) { SharedLabelSize(labels, labelStyle, measurer, direction) }
-        TabBar(destinations, selected, Modifier.testTag("navigation_bar").then(collection)) { destination, index, isSelected ->
+        TabBar(destinations, selected, Modifier.testTag("navigation_bar").then(collection), badges.language) { destination, index, isSelected ->
             Column(Modifier.weight(1f).fillMaxHeight().heightIn(min = 54.dp).clip(RoundedCornerShape(Dock.CORNER - Space.xs))
                 .selectable(isSelected, role = Role.Tab) { select(destination.route) }.then(itemModifier(destination, index))
                 .padding(horizontal = Space.s, vertical = Space.s),
@@ -151,7 +151,7 @@ fun NezzelNavigation(
  * fill. Badges sit on the icon and never shift a label.
  */
 @Composable
-private fun TabBar(destinations: List<NavigationDestination>, selected: String, modifier: Modifier,
+private fun TabBar(destinations: List<NavigationDestination>, selected: String, modifier: Modifier, language: String,
                    item: @Composable RowScope.(NavigationDestination, Int, Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val reduced = LocalReducedMotion.current
@@ -173,7 +173,7 @@ private fun TabBar(destinations: List<NavigationDestination>, selected: String, 
     Box(modifier.fillMaxWidth().windowInsetsPadding(insets).padding(start = Dock.INSET, end = Dock.INSET, top = Dock.GAP, bottom = Space.m)) {
         // Shrunk music sits just above the tabs.
         Column {
-            dev.ahmed.savlino.viewer.MiniPlayerSlot()
+            MiniBars(language)
             // Bound the corners: a growing capsule cuts off large labels near its outer edges.
             Surface(Modifier.fillMaxWidth().miniPlayerTabs(), shape = Dock.SHAPE, color = Dock.barColor, shadowElevation = Dock.SHADOW) {
                 Box(Modifier.padding(Space.xs)) { tabs() }
@@ -294,3 +294,13 @@ private val NoSemantics = Modifier.clearAndSetSemantics {}
 
 @Composable
 private fun NavLabel(text: String) = Text(text, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+
+/**
+ * What sits above the tabs: shrunk viewer music, else the queue's bar. One skippable scope, so a tab switch (which
+ * recomposes the tab bar) only enters it.
+ */
+@Composable
+private fun MiniBars(language: String) {
+    dev.ahmed.savlino.viewer.MiniPlayerSlot()
+    if (dev.ahmed.savlino.viewer.LocalViewerHost.current?.hasMusicBar != true) dev.ahmed.savlino.listen.ListenMiniBar(language)
+}

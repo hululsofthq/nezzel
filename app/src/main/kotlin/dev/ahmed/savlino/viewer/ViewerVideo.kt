@@ -78,7 +78,7 @@ import dev.ahmed.savlino.ui.theme.Space
 import dev.ahmed.savlino.ui.theme.easeOut
 import dev.ahmed.savlino.usage.UsageKeys
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -127,6 +127,15 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
     var showResume by remember(item.uri, resumedAt) { mutableStateOf(resumedAt > 0) }
     val exploring = rememberTouchExploration()
     val volume = rememberVolumeLevel()
+    // Listen: the same video goes on as sound only, in the queue, from this second; this page stays as its player
+    // (listen mode) until it is closed, which leaves the sound in the mini player.
+    val listen = dev.ahmed.savlino.listen.LocalListen.current
+    val listenScope = rememberCoroutineScope()
+    val listenContext = LocalContext.current
+    var listenBusy by remember(item.uri) { mutableStateOf(false) }
+    var listening by remember(item.uri) { mutableStateOf(false) }
+    // The listen page has its own bar: the viewer's steps aside while it shows.
+    if (listening) DisposableEffect(Unit) { controls.listening = true; onDispose { controls.listening = false } }
     LaunchedEffect(item.uri, resumedAt) { if (resumedAt > 0) { delay(6_000); showResume = false } }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(current, lifecycle) { if (current) owner.foreground(lifecycle.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -339,7 +348,7 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
                 onLongPress = { hold(true) }, onPress = { try { tryAwaitRelease() } finally { hold(false) } })
         }
         .semantics {
-            if (current) customActions = listOfNotNull(
+            if (current && !listening) customActions = listOfNotNull(
                 CustomAccessibilityAction(if (controls.shown) hideLabel else showLabel) { controls.toggle(); true },
                 CustomAccessibilityAction(backLabel) { seekBy(false, false); true }.takeIf { seekable },
                 CustomAccessibilityAction(forwardLabel) { seekBy(true, false); true }.takeIf { seekable })
@@ -369,7 +378,8 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
         if (failure != null) FailureCard(failure, owner::retry, onOpenWith, onClose, Modifier.padding(Space.l))
         if (current) SkipFeedback(skip, reduced)
         // Gone from the tree the moment they hide: a fading button can't be reached by TalkBack or focus.
-        val hidden = if (controls.shown) Modifier else Modifier.clearAndSetSemantics {}
+        // Under the listen page they are out of reach too.
+        val hidden = if (controls.shown && !listening) Modifier else Modifier.clearAndSetSemantics {}
         // The familiar big Back · Play · Forward in the middle, on a light dim so it reads over bright frames.
         // The dim takes no touches, so a tap anywhere else still reaches the canvas.
         if (centre)
@@ -397,6 +407,22 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
                         SpeedMenu(menuSpeed, player != null, controls, colors, language, direction, Modifier.align(Alignment.CenterStart), ::chooseSpeed)
                         if (landscape) resume(Modifier.align(Alignment.Center).padding(horizontal = 112.dp))
                         Row(Modifier.align(Alignment.CenterEnd)) {
+                            if (listen != null && !item.isAudio && item.resumePolicy == dev.ahmed.savlino.playback.ResumePolicy.SAVED)
+                                ListenButton(listenBusy) {
+                                    controls.touched()
+                                    listenBusy = true
+                                    listenScope.launch {
+                                        val result = owner.listenToCurrentVideo()
+                                        listenBusy = false
+                                        when (result) {
+                                            dev.ahmed.savlino.playback.QueueResult.OK -> { listen.listened(); listening = true }
+                                            dev.ahmed.savlino.playback.QueueResult.STALE_ENTRY -> Unit
+                                            else -> android.widget.Toast.makeText(listenContext, listenContext.getString(
+                                                if (result == dev.ahmed.savlino.playback.QueueResult.NO_AUDIO) R.string.listen_no_sound
+                                                else R.string.listen_failed), android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
                             VolumeButton(muted, true, volume, controls) { muted = it; controls.touched() }
                             if (wide || fullscreen) IconButton(onClick = { controls.touched(); onFullscreen(!fullscreen) }, Modifier.size(48.dp)) {
                                 Icon(if (fullscreen) FullscreenExitIcon else FullscreenIcon,
@@ -411,8 +437,33 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
         if (current) AnimatedVisibility(boosted, Modifier.align(Alignment.TopCenter)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(top = TOP_BAR + Space.s),
             enter = fadeIn(easeOut(reduced, 120)), exit = fadeOut(easeOut(reduced, 240))) { BoostPill(language) }
+        // Listen mode: the page becomes the queue's player, under the viewer's own top bar. The picture's card grows in.
+        // Minimize leaves the sound in the mini player; Watch brings this video back where the sound got to.
+        ViewerListenLayer(listening, reduced, language, onEmpty = onClose, onCollapse = onClose, watch = item.uri,
+            onWatch = { listenScope.launch { owner.watchAgain(); listening = false } })
     }
 }
+
+/** Listen mode: the queue's player page over the video page, which it covers whole (its own bar included). */
+@Composable
+internal fun ViewerListenLayer(listening: Boolean, reduced: Boolean, language: String, onEmpty: () -> Unit, onCollapse: () -> Unit,
+                               watch: android.net.Uri? = null, onWatch: () -> Unit = {}) {
+    AnimatedVisibility(listening, Modifier.fillMaxSize(), enter = fadeIn(easeOut(reduced, 200)) +
+        androidx.compose.animation.scaleIn(easeOut(reduced, 400), initialScale = if (reduced) 1f else 1.04f), exit = fadeOut(easeOut(reduced, 120))) {
+        dev.ahmed.savlino.listen.ListenPage(language, onEmpty = onEmpty, onCollapse = onCollapse, watch = watch, onWatch = onWatch)
+    }
+}
+
+/** Listen (headphones): hands the video to the queue as sound only. */
+@Composable
+private fun ListenButton(busy: Boolean, onClick: () -> Unit) {
+    IconButton(onClick, Modifier.size(48.dp).testTag(LISTEN_BUTTON_TAG), enabled = !busy) {
+        Icon(painterResource(R.drawable.ic_headphones), stringResource(R.string.listen_listen_description))
+    }
+}
+
+/** The viewer's Listen button, for tests. */
+internal const val LISTEN_BUTTON_TAG = "viewer_listen"
 
 /** The music page's cover, for tests. */
 internal const val AUDIO_COVER_TAG = "audio_cover"

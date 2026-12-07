@@ -91,9 +91,9 @@ class DownloadsLayoutTest {
     @Test fun refreshErrorAndPendingLoadingKeepSavedRowsVisible() {
         var load by mutableStateOf<LibraryLoadState>(LibraryLoadState.Error(listOf(image)))
         render({ screen(load, retry = { load = LibraryLoadState.Loading(listOf(image)) }) }) { a ->
-            assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
+            assertTrue(texts(nodes(a)).contains(("Photo")))
             click(action(a, context.getString(R.string.try_again)))
-            assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
+            assertTrue(texts(nodes(a)).contains(("Photo")))
             assertFalse(texts(nodes(a)).contains(context.getString(R.string.saved_empty_title)))
         }
     }

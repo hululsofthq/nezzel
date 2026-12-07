@@ -143,7 +143,7 @@ private fun savedBlocks(items: List<SavedMedia>): List<List<SavedMedia>> {
     }
     return blocks
 }
-private fun MediaFilter.matches(item: SavedMedia) = when (this) {
+internal fun MediaFilter.matches(item: SavedMedia) = when (this) {
     MediaFilter.ALL -> true
     MediaFilter.VIDEO -> item.kind == SavedMediaKind.VIDEO
     MediaFilter.AUDIO -> item.kind == SavedMediaKind.AUDIO

@@ -80,7 +80,8 @@ class JobCardUxTest {
             compose.onNodeWithText(context.getString(R.string.change_quality)).assertDoesNotExist()
         }
     }
-    private fun row(title: String) = compose.onNodeWithText(NezzelFormat.firstStrong(title), useUnmergedTree = true)
+    // The row's title, not the search field that may hold the same words.
+    private fun row(title: String) = compose.onNode(hasText(title) and !hasSetTextAction(), useUnmergedTree = true)
 
     private fun searchOpensFocusedWithKeyboardAndCloses(fontScale: Float) = screen(fontScale) { a ->
         field().assertDoesNotExist()
@@ -218,10 +219,10 @@ class JobCardUxTest {
         val item = family.copy(title = "رحلة Android", filename = "رحلة Android.mp4")
         host(content = { DownloadsScreen(emptyList(), language, {}, {}, {}, {}, {}, null, {}, {},
             libraryLoad = LibraryLoadState.Ready(listOf(item))) }) { _ ->
-            compose.onNodeWithText("\u2068رحلة Android\u2069", useUnmergedTree = true).assertExists()
+            compose.onNodeWithText("رحلة Android", useUnmergedTree = true).assertExists()
             compose.onNodeWithContentDescription(context.getString(R.string.saved_more, item.title), useUnmergedTree = true).performClick()
             compose.waitForIdle()
-            compose.onAllNodesWithText("\u2068رحلة Android\u2069", useUnmergedTree = true).assertCountEquals(2)
+            compose.onAllNodesWithText("رحلة Android", useUnmergedTree = true).assertCountEquals(2)
         }
     }
 

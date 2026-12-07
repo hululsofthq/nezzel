@@ -180,6 +180,7 @@ fun DownloadsScreen(
     ScrollOnTabReselect { if (current == DownloadsTab.RUNNING) runningState.scrollToItem(0) else listState.scrollToItem(0) }
     var waitingOpen by rememberSaveable { mutableStateOf(false) }
     val filters = remember(saved) { availableMediaFilters(saved) }
+    val filterCounts = remember(saved, filters) { filters.associateWith { filter -> saved.count { filter.matches(it) } } }
     val effectiveFilter = MediaFilter.valueOf(filterName).takeIf { it in filters } ?: MediaFilter.ALL
     LaunchedEffect(effectiveFilter) { filterName = effectiveFilter.name }
     val view = rememberLibraryView(preferences, effectiveFilter)
@@ -262,7 +263,15 @@ fun DownloadsScreen(
     // Results replace the list in place; start them at the top so a filtered list never opens mid-scroll.
     LaunchedEffect(query) { if (search && query.isNotEmpty()) listState.scrollToItem(0) }
     var reveal by remember { mutableStateOf<android.net.Uri?>(null) }
-    val lead = listOf(libraryLoad !is LibraryLoadState.Ready, offer.card && !selecting && !search, filters.isNotEmpty()).count { it }
+    val listen = dev.ahmed.savlino.listen.LocalListen.current
+    val playAll = listen != null && effectiveFilter == MediaFilter.AUDIO && filtered.isNotEmpty() && !selecting
+    // A tap on an audio row plays the audio in view from that file and opens the player; the viewer stays in its menu (Open).
+    val audioInView = remember(filtered) { filtered.filter { it.kind == SavedMediaKind.AUDIO } }
+    val tap = { item: SavedMedia ->
+        if (listen != null && item.kind == SavedMediaKind.AUDIO) listen.playAll(audioInView, false, audioInView.indexOf(item), open = true)
+        else open(item)
+    }
+    val lead = listOf(libraryLoad !is LibraryLoadState.Ready, offer.card && !selecting && !search, filters.isNotEmpty(), playAll).count { it }
     val currentGroups by rememberUpdatedState(groups)
     val currentGrid by rememberUpdatedState(view.grid)
     val currentLead by rememberUpdatedState(lead)
@@ -392,14 +401,28 @@ fun DownloadsScreen(
                         Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter).testTag("filter_row"),
                             horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
                             filters.forEach { filter ->
-                                FilterChip(effectiveFilter == filter, { filterName = filter.name }, modifier = Modifier.heightIn(min = 48.dp),
+                                val chosen = effectiveFilter == filter
+                                FilterChip(chosen, { filterName = filter.name }, modifier = Modifier.heightIn(min = 48.dp),
                                     shape = CircleShape, colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                                         selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer),
-                                    leadingIcon = if (filter == MediaFilter.STATUSES) { { Icon(painterResource(R.drawable.ic_status_ring), null, Modifier.size(18.dp)) } } else null,
-                                    label = { Text(stringResource(when(filter) { MediaFilter.ALL -> R.string.filter_all; MediaFilter.VIDEO -> R.string.filter_videos; MediaFilter.AUDIO -> R.string.audio_group; MediaFilter.IMAGE -> R.string.filter_images; MediaFilter.STATUSES -> R.string.statuses_tab })) })
+                                    // The chosen chip carries a check; Statuses keeps its ring otherwise.
+                                    leadingIcon = when {
+                                        chosen -> { { Icon(Icons.Default.Check, null, Modifier.size(18.dp)) } }
+                                        filter == MediaFilter.STATUSES -> { { Icon(painterResource(R.drawable.ic_status_ring), null, Modifier.size(18.dp)) } }
+                                        else -> null
+                                    },
+                                    label = {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                                            Text(stringResource(when(filter) { MediaFilter.ALL -> R.string.filter_all; MediaFilter.VIDEO -> R.string.filter_videos; MediaFilter.AUDIO -> R.string.filter_audio; MediaFilter.IMAGE -> R.string.filter_images; MediaFilter.STATUSES -> R.string.statuses_tab }))
+                                            Text(NezzelFormat.count(filterCounts[filter] ?: 0, language))
+                                        }
+                                    })
                             }
                         }
+                    }
+                    if (playAll && listen != null) item(key = "play-all", contentType = "play-all") {
+                        dev.ahmed.savlino.listen.PlayAllRow(filtered.size, language, { listen.playAll(filtered, shuffle = false) }) { listen.playAll(filtered, shuffle = true) }
                     }
                     if (filtered.isEmpty()) item(key = "no-matches") {
                         Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -416,12 +439,12 @@ fun DownloadsScreen(
                             else -> mediaDate(date, language)
                         }) }
                         savedEntries(entries, view.grid, language, selecting, selectedUris, open, { if (!selectionBusy) selectedUris = selectedUris + it.uri.toString() },
-                            { if (!selectionBusy) selectedUris = if (it.uri.toString() in selectedUris) selectedUris - it.uri.toString() else selectedUris + it.uri.toString() }) { item -> SavedRow(item, language, { open(item) }, { onShare(item) },
+                            { if (!selectionBusy) selectedUris = if (it.uri.toString() in selectedUris) selectedUris - it.uri.toString() else selectedUris + it.uri.toString() }) { item -> SavedRow(item, language, { tap(item) }, { onShare(item) },
                             { onOpenWith(item) }, onShowFiles.takeIf { canShowFiles(item) }, { deletingUri = item.uri.toString() },
                             // No fade-in: filter switches must not flicker tens of rows; removal fades and neighbours slide.
                             Modifier.animateItem(fadeInSpec = null, placementSpec = easeOut(reduced, 220), fadeOutSpec = easeOut(reduced, 100)),
                             selecting = selecting, selected = item.uri.toString() in selectedUris, selectionEnabled = !selectionBusy,
-                            renameRepository = repository, onRename = { renamingUri = item.uri.toString() },
+                            renameRepository = repository, onRename = { renamingUri = item.uri.toString() }, onView = { open(item) },
                             onSelect = { selectedUris = selectedUris + item.uri.toString() },
                             onToggle = { selectedUris = if (item.uri.toString() in selectedUris) selectedUris - item.uri.toString() else selectedUris + item.uri.toString() }) }
                     }
@@ -672,11 +695,15 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
     selecting: Boolean = false, selected: Boolean = false, selectionEnabled: Boolean = true,
     onSelect: () -> Unit = {}, onToggle: () -> Unit = {},
     renameRepository: SavedMediaRepository, onRename: () -> Unit,
+    /** The viewer, for the menu's Open when a tap plays the file instead. */
+    onView: (() -> Unit)? = null,
 ) {
     val selectLabel = stringResource(R.string.saved_select)
     val selectedState = stringResource(if (selected) R.string.saved_selected_state else R.string.saved_unselected_state)
-    val openLabel = stringResource(R.string.open_file)
-    val meta = mediaMeta(item, language)
+    // An audio row plays on a tap (the viewer is in its menu): TalkBack says Play, not Open.
+    val plays = item.kind == SavedMediaKind.AUDIO && onView != null && dev.ahmed.savlino.listen.LocalListen.current != null
+    val openLabel = stringResource(if (plays) R.string.viewer_play else R.string.open_file)
+    val meta = rowMeta(item, language)
     // "720p · 68 MB" reads LTR but sits on the layout's start edge, under an Arabic title too.
     val metaStyle = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr,
         textAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left)
@@ -694,10 +721,13 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
             onLongClickLabel = if (selecting) null else selectLabel, onLongClick = onSelect).padding(vertical = Space.s)
     @Composable fun Action() {
         if (selecting) Checkbox(selected, null, Modifier.size(48.dp).clearAndSetSemantics {})
-        else SavedMenu(item, meta, onShare, onOpenWith, onShowFiles, onDelete, renameRepository, onRename)
+        else SavedMenu(item, meta, onShare, onOpenWith, onShowFiles, onDelete, renameRepository, onRename, onView = onView)
     }
     @Composable fun Texts(modifier: Modifier) = Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.textPair)) {
-        Text(NezzelFormat.firstStrong(item.displayName), style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // Each title in its own direction, aligned to its own start and full width: a wrapped or cut Arabic title in an
+        // English row keeps both lines whole and flush instead of clipped.
+        Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyLarge.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
         item.postPosition?.let { position ->
             Text(stringResource(R.string.saved_post_position, NezzelFormat.count(position.index, language),
                 NezzelFormat.count(position.total, language)), style = MaterialTheme.typography.bodySmall,
@@ -705,8 +735,18 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
         }
         Text(meta, Modifier.fillMaxWidth(), style = metaStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+    // Audio and video rows: a swipe toward start plays the file next (one stop, with Undo); TalkBack gets the same as
+    // actions. A queued video is heard, never shown: queueing is the explicit listen choice.
+    val listen = dev.ahmed.savlino.listen.LocalListen.current?.takeIf { (item.kind == SavedMediaKind.AUDIO || item.kind == SavedMediaKind.VIDEO) && !selecting }
+    val playNextLabel = stringResource(R.string.listen_play_next)
+    val addLabel = stringResource(R.string.listen_add_to_queue)
     // The item's animation modifier goes on the outermost node, the lazy list's direct child.
-    BoxWithConstraints(modifier.fillMaxWidth()) {
+    val queueActions = if (listen == null) Modifier else Modifier.semantics {
+        customActions = listOf(CustomAccessibilityAction(playNextLabel) { listen.playNext(item); true },
+            CustomAccessibilityAction(addLabel) { listen.addToQueue(item); true })
+    }
+    dev.ahmed.savlino.listen.PlayNextSwipe(listen != null, { listen?.playNext(item) }, modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Row chrome beside the text: two 12dp gaps and the 48dp menu.
         val textBeside = { thumb: androidx.compose.ui.unit.Dp -> maxWidth - thumb - Space.inline * 2 - 48.dp }
         val thumb = when {
@@ -715,18 +755,20 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
             else -> null
         }
         // Too narrow even with the small thumbnail: it sits above the text, so the title and "720p · 68 MB" get the full row width.
-        if (thumb == null) Column(row, verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        if (thumb == null) Column(row.then(queueActions), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                MediaThumbnail(item, Modifier.size(128.dp, 72.dp))
+                MediaThumbnail(item, Modifier.size(128.dp, 72.dp), duration = item.kind != SavedMediaKind.AUDIO)
                 Spacer(Modifier.weight(1f))
                 Action()
             }
             Texts(Modifier.fillMaxWidth())
-        } else Row(row, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
-            MediaThumbnail(item, Modifier.width(thumb).aspectRatio(16f / 9f))
+        } else Row(row.then(queueActions), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
+            // Audio: the duration is the row's meta line, so the picture carries none.
+            MediaThumbnail(item, Modifier.width(thumb).aspectRatio(16f / 9f), duration = item.kind != SavedMediaKind.AUDIO)
             Texts(Modifier.weight(1f))
             Action()
         }
+    }
     }
 }
 
@@ -737,7 +779,7 @@ internal fun SavedRow(item: SavedMedia, language: String, onOpen: () -> Unit, on
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SavedMenu(item: SavedMedia, meta: String, onShare: () -> Unit, onOpenWith: () -> Unit, onShowFiles: ((SavedMedia) -> Unit)?, onDelete: () -> Unit,
-    repository: SavedMediaRepository, onRename: () -> Unit,
+    repository: SavedMediaRepository, onRename: () -> Unit, onView: (() -> Unit)? = null,
     trigger: @Composable (open: () -> Unit) -> Unit = { open -> SavedMenuButton(item, open) }) {
     var open by rememberSaveable(item.uri.toString()) { mutableStateOf(false) }
     var canRename by remember(item.uri, repository, item.postPosition) { mutableStateOf<Boolean?>(null) }
@@ -768,16 +810,26 @@ private fun SavedMenu(item: SavedMedia, meta: String, onShare: () -> Unit, onOpe
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = Space.s)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = Space.xl).padding(bottom = Space.m),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
-                MediaThumbnail(item, Modifier.width(96.dp).aspectRatio(16f / 9f))
+                MediaThumbnail(item, Modifier.size(56.dp), duration = false)
+                val start = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.textPair)) {
-                    Text(NezzelFormat.firstStrong(item.displayName), style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(meta, style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
+                    Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleSmall.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
+                    Text(meta, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr, textAlign = start),
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             HorizontalDivider(Modifier.padding(horizontal = Space.xl))
             Spacer(Modifier.height(Space.s))
+            // Audio and video: the queue's two actions first (a queued video is heard only). With nothing playing, Play next
+            // starts it. Audio rows play on a tap, so the viewer is here as Open.
+            dev.ahmed.savlino.listen.LocalListen.current?.takeIf { item.kind == SavedMediaKind.AUDIO || item.kind == SavedMediaKind.VIDEO }?.let { listen ->
+                SheetAction(androidx.media3.session.R.drawable.media3_icon_queue_next, stringResource(R.string.listen_play_next)) { act { listen.playNext(item) } }
+                SheetAction(androidx.media3.session.R.drawable.media3_icon_queue_add, stringResource(R.string.listen_add_to_queue)) { act { listen.addToQueue(item) } }
+                if (onView != null && item.kind == SavedMediaKind.AUDIO)
+                    SheetAction(androidx.media3.session.R.drawable.media3_icon_play, stringResource(R.string.open_file)) { act(onView) }
+                HorizontalDivider(Modifier.padding(horizontal = Space.xl, vertical = Space.s))
+            }
             // With a WhatsApp installed: one row per app, then Other apps (the chooser). Without: the plain Share row.
             when {
                 targets == null -> Spacer(Modifier.height(56.dp))
@@ -842,6 +894,13 @@ fun mediaMeta(item: SavedMedia, language: String): String = listOfNotNull(
     item.size?.let { NezzelFormat.size(it, language) } ?: stringResource(R.string.saved_size_unknown)
 ).joinToString(stringResource(R.string.separator)).let(NezzelFormat::isolate)
 
+/** A list row's line under the title: audio says its length (the size when that is unknown), the rest as [mediaMeta]. */
+@Composable
+internal fun rowMeta(item: SavedMedia, language: String): String {
+    val length = item.durationMillis?.takeIf { item.kind == SavedMediaKind.AUDIO && it > 0 }
+    return if (length != null) NezzelFormat.isolate(NezzelFormat.durationMillis(length)) else mediaMeta(item, language)
+}
+
 private val SavedMedia.thumbnailKind get() = when (kind) { SavedMediaKind.VIDEO -> ThumbnailKind.VIDEO; SavedMediaKind.AUDIO -> ThumbnailKind.AUDIO; else -> ThumbnailKind.IMAGE }
 
 /** Row and card artwork edge in pixels; Home recents and the Downloads list share these cache entries. */
@@ -862,7 +921,8 @@ private fun rememberThumbnailLoader(): suspend (SavedMedia) -> android.graphics.
 }
 
 @Composable
-fun MediaThumbnail(item: SavedMedia, modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = MaterialTheme.shapes.medium) {
+fun MediaThumbnail(item: SavedMedia, modifier: Modifier, shape: androidx.compose.ui.graphics.Shape = MaterialTheme.shapes.medium,
+                   duration: Boolean = true) {
     val load = rememberThumbnailLoader()
     // Audio shows its embedded cover; the music icon stays only when the file has none.
     val key = ThumbnailCache.key(item.uri, THUMB_PX, item.size, item.modifiedMillis)
@@ -874,12 +934,14 @@ fun MediaThumbnail(item: SavedMedia, modifier: Modifier, shape: androidx.compose
     Surface(modifier.clip(shape), color = if (item.kind == SavedMediaKind.AUDIO) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer) {
         Box(contentAlignment = Alignment.Center) {
             val loaded = bitmap
-            if (loaded == null || shown < 1f) {
+            val badge = item.durationMillis?.takeIf { duration && item.kind != SavedMediaKind.IMAGE }
+            // Without a picture the glyph says what it is, unless the duration badge already sits there (small tiles).
+            if ((loaded == null || shown < 1f) && badge == null) {
                 if (item.kind == SavedMediaKind.VIDEO) Icon(Icons.Default.PlayArrow, null)
                 else Icon(painterResource(when(item.kind) { SavedMediaKind.IMAGE -> R.drawable.ic_image; SavedMediaKind.AUDIO -> R.drawable.ic_music; else -> R.drawable.ic_folder }), null, Modifier.size(24.dp))
             }
             if (loaded != null) Image(loaded.asImageBitmap(), null, Modifier.fillMaxSize().graphicsLayer { alpha = shown }, contentScale = ContentScale.Crop)
-            item.durationMillis?.takeIf { item.kind != SavedMediaKind.IMAGE }?.let { duration ->
+            badge?.let { duration ->
                 Surface(Modifier.align(Alignment.BottomEnd).padding(Space.xs), color = androidx.compose.ui.graphics.Color.Black.copy(alpha = .72f),
                     contentColor = androidx.compose.ui.graphics.Color.White, shape = MaterialTheme.shapes.extraSmall) {
                     Row(Modifier.padding(horizontal = Space.xs), verticalAlignment = Alignment.CenterVertically) {
@@ -1061,7 +1123,8 @@ fun HomeRecents(media: List<SavedMedia>, language: String, onOpen: (SavedMedia) 
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.inline)) {
                     MediaThumbnail(item, Modifier.width(112.dp).aspectRatio(16f / 9f), MaterialTheme.shapes.medium)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.textPair)) {
-                        Text(NezzelFormat.firstStrong(item.displayName), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
                         Text(mediaMeta(item, language), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -1111,7 +1174,8 @@ private fun RecentCard(item: SavedMedia, language: String, onOpen: (SavedMedia) 
         MediaThumbnail(item, Modifier.fillMaxWidth().aspectRatio(16f / 10f).padding(bottom = Space.xs), MaterialTheme.shapes.large)
         // Inset from the card's rounded clip: at the corners it cut the meta's first and last letters.
         Column(Modifier.padding(start = Space.xs, end = Space.xs, bottom = Space.s), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-            Text(NezzelFormat.firstStrong(item.displayName), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(item.displayName, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleSmall.copy(textDirection = dev.ahmed.savlino.listen.titleDirection(item.displayName), textAlign = TextAlign.Start))
             Text(mediaMeta(item, language), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
