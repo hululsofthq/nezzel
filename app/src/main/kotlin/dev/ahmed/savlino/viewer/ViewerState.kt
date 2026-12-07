@@ -29,8 +29,10 @@ internal fun positionLine(page: Int, total: Int, timeMillis: Long?, language: St
     val place = dev.ahmed.savlino.locale.NezzelFormat.isolate(
         "${dev.ahmed.savlino.locale.NezzelFormat.count(page + 1, language)} / ${dev.ahmed.savlino.locale.NezzelFormat.count(total, language)}")
     if (timeMillis == null) return place
-    // First-strong, not LTR: Arabic "3:42 م" keeps its own order (the م after the time, read right to left).
-    return "$place · ${dev.ahmed.savlino.locale.NezzelFormat.firstStrong(viewerTime(timeMillis, language))}"
+    // Never LTR-isolated: in an Arabic line the time runs with the line, so "3:42 م" reads in its own order like the section
+    // headers (an isolate rendered it backwards); other languages take their first letter's direction.
+    val time = viewerTime(timeMillis, language)
+    return "$place · ${if (language == "ar") time else dev.ahmed.savlino.locale.NezzelFormat.firstStrong(time)}"
 }
 
 private val viewerTimes = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateFormat>()

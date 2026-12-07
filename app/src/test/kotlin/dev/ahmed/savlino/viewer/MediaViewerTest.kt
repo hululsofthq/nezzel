@@ -227,9 +227,9 @@ class MediaViewerTest {
 
     @Test fun theArabicTimeKeepsItsOwnOrderBesideThePosition() {
         val line = positionLine(11, 300, 1_709_653_320_000L, "ar")
-        // First-strong isolate: "3:42 م" runs right to left inside an Arabic line, the place stays left to right.
-        assertTrue(line, line.startsWith("\u206612 / 300\u2069 · \u2068"))
-        assertTrue(line, line.endsWith("\u2069"))
+        // The place stays left to right; the time runs with the Arabic line, never forced left to right.
+        assertTrue(line, line.startsWith("\u206612 / 300\u2069 · "))
+        assertFalse(line, line.substringAfter(" · ").contains('\u2066'))
         assertTrue(positionLine(0, 5, 1_709_653_320_000L, "en").contains(" · \u2068"))
     }
 
