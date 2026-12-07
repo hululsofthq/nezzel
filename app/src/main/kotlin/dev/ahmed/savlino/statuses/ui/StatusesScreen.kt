@@ -1151,7 +1151,7 @@ private fun SaveBar(state: StatusesState, language: String) {
 private fun StatusViewer(state: StatusesState, opened: StatusItem, media: StatusMedia, language: String) {
     val context = LocalContext.current
     val items = state.previewItems
-    val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType, timeMillis = it.lastModifiedMillis) } }
+    val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType, timeMillis = it.lastModifiedMillis, shareable = !it.archived) } }
     val start = remember(opened.uri, pages.any { it.uri == opened.uri }) { viewerStart(pages, opened.uri) }
     val pictures = remember(media, items) {
         val byUri = items.associateBy { it.uri }

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,8 +46,9 @@ class MediaViewerTest {
     @After fun close() { controller.pause().stop().destroy() }
 
     // 2024-03-05 15:42 UTC on pictures 2 and 5; the others carry no time.
+    // Picture 4 is a file only this app can read (a kept status).
     private val items = (1..5).map { ViewerItem(Uri.parse("content://media/external/images/$it"), it == 5, if (it == 5) "video/mp4" else "image/jpeg",
-        timeMillis = if (it == 2 || it == 5) 1_709_653_320_000L else null) }
+        timeMillis = if (it == 2 || it == 5) 1_709_653_320_000L else null, shareable = it != 4) }
     private val closedAt = mutableListOf<Int>()
     private val pictures = MediaPictures { _, _, _ -> Bitmap.createBitmap(40, 80, Bitmap.Config.ARGB_8888) }
     private var open by mutableStateOf(true)
@@ -73,6 +76,13 @@ class MediaViewerTest {
         page(R.string.viewer_image_n, 3).assertIsDisplayed()
         compose.onNodeWithContentDescription(activity.getString(R.string.share_file)).performClick()
         assertEquals(items[2], shared.single())
+    }
+
+    @Test fun aFileOtherAppsCannotOpenOffersNoShareOrOpenWith() {
+        show(3)
+        page(R.string.viewer_image_n, 4).assertIsDisplayed()
+        compose.onAllNodesWithContentDescription(activity.getString(R.string.share_file)).assertCountEquals(0)
+        compose.onAllNodesWithContentDescription(activity.getString(R.string.saved_open_with)).assertCountEquals(0)
     }
 
     @Test fun shareOffersInstalledWhatsAppsForThisTypeAndOtherwiseUsesTheExistingChooser() {

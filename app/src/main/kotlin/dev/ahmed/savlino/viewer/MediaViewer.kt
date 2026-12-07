@@ -320,7 +320,7 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
                         if (page >= 0) { controls.touched(); shareScope.launch { pager.animateScrollToPage(page) } }
                     }
                     CompositionLocalProvider(LocalViewerGo provides go) { actions(current) }
-                    IconButton(onClick = {
+                    if (current.shareable) IconButton(onClick = {
                         controls.touched()
                         if (sharer == null) onShare(current)
                         else if (!shareBusy && sharing == null) {
@@ -336,7 +336,7 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
                     }, modifier = Modifier.size(48.dp)) {
                         Icon(painterResource(R.drawable.ic_ms_share), stringResource(R.string.share_file))
                     }
-                    IconButton(onClick = { controls.touched(); onOpenWith(current) }, modifier = Modifier.size(48.dp)) {
+                    if (current.shareable) IconButton(onClick = { controls.touched(); onOpenWith(current) }, modifier = Modifier.size(48.dp)) {
                         Icon(painterResource(R.drawable.ic_ms_open_in_new), stringResource(R.string.saved_open_with))
                     }
                 }

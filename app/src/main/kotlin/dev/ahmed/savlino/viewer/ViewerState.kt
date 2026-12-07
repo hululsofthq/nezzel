@@ -22,6 +22,8 @@ data class ViewerItem(val uri: Uri, val isVideo: Boolean, val mimeType: String, 
     val isAudio: Boolean = false,
     /** When the file was made or posted (epoch millis); shown beside the position under the top bar, hidden when null. */
     val timeMillis: Long? = null,
+    /** False for files only this app can read (kept statuses): no Share or Open with, which other apps couldn't open. */
+    val shareable: Boolean = true,
     val resumePolicy: dev.ahmed.savlino.playback.ResumePolicy = dev.ahmed.savlino.playback.ResumePolicy.SESSION_ONLY)
 
 /** "12 / 300 · 3:42 PM": the position line under the viewer's top bar. Numbers isolated, Latin digits; no time part without [timeMillis]. */
