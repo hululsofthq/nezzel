@@ -263,6 +263,8 @@ fun DownloadsScreen(
     // Results replace the list in place; start them at the top so a filtered list never opens mid-scroll.
     LaunchedEffect(query) { if (search && query.isNotEmpty()) listState.scrollToItem(0) }
     var reveal by remember { mutableStateOf<android.net.Uri?>(null) }
+    // The playlist pages over this tab: null = closed, "" = every playlist, else one playlist's id.
+    var playlistsPage by rememberSaveable { mutableStateOf<String?>(null) }
     val listen = dev.ahmed.savlino.listen.LocalListen.current
     val playAll = listen != null && effectiveFilter == MediaFilter.AUDIO && filtered.isNotEmpty() && !selecting
     // A tap on an audio row plays the audio in view from that file and opens the player; the viewer stays in its menu (Open).
@@ -293,7 +295,7 @@ fun DownloadsScreen(
             if (near && !currentReduced) listState.animateScrollToItem(target) else listState.scrollToItem(target)
         }
     }
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = { Column {
+    Scaffold(if (playlistsPage != null) Modifier.clearAndSetSemantics {} else Modifier, snackbarHost = { SnackbarHost(snackbar) }, topBar = { Column {
         if (selecting) SelectionHeader(selected.size, language, selectionBusy, clearSelection, selected.size == filtered.size,
             { selectedUris = if (selected.size == filtered.size) emptySet() else filtered.map { it.uri.toString() }.toSet() }, { onShareSelected(selected) }, {
                 if (Build.VERSION.SDK_INT >= 30) deleteSelected(selected) else deleteSelection = selected.toList()
@@ -422,7 +424,11 @@ fun DownloadsScreen(
                         }
                     }
                     if (playAll && listen != null) item(key = "play-all", contentType = "play-all") {
-                        dev.ahmed.savlino.listen.PlayAllRow(filtered.size, language, { listen.playAll(filtered, shuffle = false) }) { listen.playAll(filtered, shuffle = true) }
+                        Column(verticalArrangement = Arrangement.spacedBy(Space.item)) {
+                            dev.ahmed.savlino.listen.PlayAllRow(filtered.size, language, { listen.playAll(filtered, shuffle = false) }) { listen.playAll(filtered, shuffle = true) }
+                            // The way into the playlists: one row, under Play all (one list item, so the row count above stays).
+                            if (!search) dev.ahmed.savlino.listen.PlaylistsEntry(language) { playlistsPage = "" }
+                        }
                     }
                     if (filtered.isEmpty()) item(key = "no-matches") {
                         Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -484,6 +490,10 @@ fun DownloadsScreen(
             }
             }
         }
+    }
+    playlistsPage?.let { page ->
+        dev.ahmed.savlino.listen.PlaylistsPages(if (page.isEmpty()) dev.ahmed.savlino.listen.PlaylistsPage.All else dev.ahmed.savlino.listen.PlaylistsPage.One(page),
+            language, { next -> playlistsPage = (next as? dev.ahmed.savlino.listen.PlaylistsPage.One)?.id ?: "" }, { playlistsPage = null })
     }
     viewingUri?.let { LibraryViewer(filtered, saved, it, language, { viewingUri = null }, onShare, onOpenWith, onPageClosed = { uri -> reveal = uri }) }
     saved.find { it.uri.toString() == renamingUri }?.let { item ->
@@ -826,6 +836,9 @@ private fun SavedMenu(item: SavedMedia, meta: String, onShare: () -> Unit, onOpe
             dev.ahmed.savlino.listen.LocalListen.current?.takeIf { item.kind == SavedMediaKind.AUDIO || item.kind == SavedMediaKind.VIDEO }?.let { listen ->
                 SheetAction(androidx.media3.session.R.drawable.media3_icon_queue_next, stringResource(R.string.listen_play_next)) { act { listen.playNext(item) } }
                 SheetAction(androidx.media3.session.R.drawable.media3_icon_queue_add, stringResource(R.string.listen_add_to_queue)) { act { listen.addToQueue(item) } }
+                dev.ahmed.savlino.listen.LocalPlaylists.current?.let { playlists ->
+                    SheetAction(androidx.media3.session.R.drawable.media3_icon_playlist_add, stringResource(R.string.pls_save_to)) { act { playlists.pick(item) } }
+                }
                 if (onView != null && item.kind == SavedMediaKind.AUDIO)
                     SheetAction(androidx.media3.session.R.drawable.media3_icon_play, stringResource(R.string.open_file)) { act(onView) }
                 HorizontalDivider(Modifier.padding(horizontal = Space.xl, vertical = Space.s))

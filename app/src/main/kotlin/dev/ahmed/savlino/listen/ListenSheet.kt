@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import dev.ahmed.savlino.R
 import dev.ahmed.savlino.locale.NezzelFormat
 import dev.ahmed.savlino.playback.QueueEntry
+import dev.ahmed.savlino.playback.QueueEntryId
 import dev.ahmed.savlino.playback.QueueState
 import dev.ahmed.savlino.ui.theme.LocalReducedMotion
 import dev.ahmed.savlino.ui.theme.Space
@@ -102,28 +103,39 @@ private fun Modifier.layoutAtVisibleBottom(windowHeight: Int, sheetTop: () -> Fl
 @Composable
 private fun QueueHeader(listen: ListenState, state: QueueState, language: String) {
     val library = LocalListenLibrary.current
-    val total = remember(state.entries, library) {
-        state.entries.sumOf { entry -> library.find(entry.uri)?.durationMillis?.takeIf { it > 0 } ?: return@remember null }
-    }
+    val total = remember(state.entries, library) { knownLength(state.entries, library) }
     val count = pluralStringResource(R.plurals.listen_count, state.entries.size, NezzelFormat.count(state.entries.size, language))
     val summary = listOfNotNull(count, total?.let { queueLength(it, language) }).joinToString(stringResource(R.string.separator))
     val after = state.entries.size - 1 - state.entries.indexOfFirst { it.id == state.currentId }
+    val playlists = LocalPlaylists.current
+    var naming by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = Space.xl, end = Space.m, top = Space.s, bottom = Space.xs),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
             Text(stringResource(R.string.listen_queue), style = MaterialTheme.typography.titleLarge)
             Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        // Save as playlist: the whole queue, in its order, under a new name.
+        if (playlists != null && state.entries.isNotEmpty()) AssistChip({ naming = true }, { Text(stringResource(R.string.pls_save_queue), maxLines = 1) },
+            leadingIcon = { Icon(painterResource(Media3.drawable.media3_icon_playlist_add), null, Modifier.size(AssistChipDefaults.IconSize)) })
         // Clear empties what comes after the current file; Undo puts it all back.
         if (state.currentId != null && after > 0) TextButton(listen::clearUpNext, Modifier.heightIn(min = 48.dp)) {
             Text(stringResource(R.string.listen_clear))
         }
     }
+    if (naming && playlists != null) PlaylistNameDialog(R.string.pls_new, R.string.pls_create, "", { naming = false }) { name ->
+        naming = false
+        playlists.saveQueue(name, state.entries.mapNotNull { library.find(it.uri) })
+    }
 }
+
+/** How long [entries] run together; null unless every length is known. */
+internal fun knownLength(entries: List<QueueEntry>, library: ListenLibrary): Long? =
+    entries.sumOf { entry -> library.find(entry.uri)?.durationMillis?.takeIf { it > 0 } ?: return null }
 
 /** "5 h 42 min", "42 min": a length to read, not a timer. */
 @Composable
-private fun queueLength(millis: Long, language: String): String {
+internal fun queueLength(millis: Long, language: String): String {
     val minutes = (millis / 60_000).coerceAtLeast(1)
     val hours = minutes / 60
     return if (hours > 0) stringResource(R.string.listen_hours_minutes, NezzelFormat.count(hours.toInt(), language), NezzelFormat.count((minutes % 60).toInt(), language))
@@ -184,6 +196,7 @@ private fun PlayerControls(listen: ListenState, state: QueueState, language: Str
                 Text(stringResource(R.string.listen_position, NezzelFormat.count(index + 1, language), NezzelFormat.count(state.entries.size, language)),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            SaveToPlaylistButton(entry.uri)
         }
         Box(Modifier.fillMaxWidth().height(4.dp).progressLine(progress, MaterialTheme.colorScheme.primary,
             MaterialTheme.colorScheme.surfaceContainerHighest, 4.dp))
@@ -226,7 +239,15 @@ internal class QueueReorder(private val list: LazyListState, private val haptics
         return initialOffset + delta - info.offset
     }
 
-    fun sync(entries: List<QueueEntry>) { if (dragging == null) order = entries }
+    private var synced: List<QueueEntry> = emptyList()
+    /** The list as it was at a drop: kept out until the saved move comes back, so the row never jumps back for a frame. */
+    private var stale: List<QueueEntry>? = null
+
+    fun sync(entries: List<QueueEntry>) {
+        synced = entries
+        if (dragging != null || entries == stale) return
+        stale = null; order = entries
+    }
 
     fun start(id: String) {
         val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return
@@ -268,14 +289,32 @@ internal class QueueReorder(private val list: LazyListState, private val haptics
         val now = order.indexOfFirst { it.id == id }
         val result = if (now != startIndex && now >= 0) id to dropAnchor(order, now) { it.id } else null
         haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+        if (result != null) stale = synced
         dragging = null; delta = 0f
         return result
     }
 
-    fun cancel(entries: List<QueueEntry>) { dragging = null; delta = 0f; order = entries }
+    fun cancel(entries: List<QueueEntry>) { dragging = null; delta = 0f; stale = null; order = entries }
 }
 
-private const val ENTRY = "entry"
+internal const val ENTRY = "entry"
+
+/** Auto-scroll near the list's edges while a row is held, up to 1500 dp/s. */
+@Composable
+internal fun ReorderAutoScroll(reorder: QueueReorder, list: LazyListState) {
+    val density = LocalDensity.current
+    val dragging = reorder.dragging != null
+    LaunchedEffect(dragging) {
+        if (!dragging) return@LaunchedEffect
+        val band = with(density) { ListenMotion.EDGE_BAND.dp.toPx() }
+        val perFrame = with(density) { ListenMotion.SCROLL_MAX.dp.toPx() } / 60f
+        while (isActive) {
+            withFrameMillis { }
+            val speed = reorder.edgeSpeed(band, perFrame)
+            if (speed != 0f) { list.scrollBy(speed); reorder.drag(0f) }
+        }
+    }
+}
 
 /**
  * The queue in the order it plays: what already played (dimmed), the current file, then "Playing next" (files added with
@@ -292,19 +331,7 @@ private fun QueueList(listen: ListenState, state: QueueState, language: String, 
     // Opens with the playing file at the top; what already played sits above it (no heading comes before it).
     // The full sheet shows the playing file in its header and the list starts at what comes next.
     LaunchedEffect(list, compact) { if (compact) list.scrollToItem(0) else if (currentIndex > 0) list.scrollToItem(currentIndex) }
-    val density = LocalDensity.current
-    val dragging = reorder.dragging != null
-    // Auto-scroll near the list's edges while a row is held, up to 1500 dp/s.
-    LaunchedEffect(dragging) {
-        if (!dragging) return@LaunchedEffect
-        val band = with(density) { ListenMotion.EDGE_BAND.dp.toPx() }
-        val perFrame = with(density) { ListenMotion.SCROLL_MAX.dp.toPx() } / 60f
-        while (isActive) {
-            withFrameMillis { }
-            val speed = reorder.edgeSpeed(band, perFrame)
-            if (speed != 0f) { list.scrollBy(speed); reorder.drag(0f) }
-        }
-    }
+    ReorderAutoScroll(reorder, list)
     val after = state.entries.size - 1 - currentIndex
     if (after <= 0 && (state.entries.size <= 1 || compact)) {
         Column(modifier.fillMaxWidth().padding(Space.xl), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -358,15 +385,41 @@ private fun GroupHeading(text: String) {
         style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun QueueRow(entry: QueueEntry, current: Boolean, played: Boolean, held: Boolean, playing: Boolean, reorder: QueueReorder,
                      listen: ListenState, entries: () -> List<QueueEntry>, modifier: Modifier) {
-    val title = rememberEntryTitle(entry.uri)
     val library = LocalListenLibrary.current
     val duration = remember(entry.uri, library) { library.find(entry.uri)?.durationMillis?.takeIf { it > 0 } }
+    val nowLabel = stringResource(R.string.listen_now)
+    ReorderRow(entry, held, reorder, entries, onTap = { listen.jumpTo(entry.id) }, onRemove = { listen.remove(entry) },
+        onMove = { id, before -> listen.move(id, before) }, removeLabel = stringResource(R.string.listen_remove),
+        meta = listOfNotNull(nowLabel.takeIf { current }, duration?.let(NezzelFormat::durationMillis)).joinToString(" · ").ifEmpty { null },
+        dim = played, highlighted = current, stateLabel = nowLabel.takeIf { current }, handle = !current, modifier = modifier) {
+        // The playing row shows the equalizer where the others have their handle (it still lifts on a long press).
+        if (current) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_equalizer), null, Modifier.alpha(if (playing) 1f else .6f),
+                tint = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+/**
+ * A file row in a list that can be reordered and swiped away: the queue's and a playlist's. Toward end removes (40% of the
+ * width, mirrored in Arabic); the end-side handle picks it up at once, a long press anywhere too; TalkBack gets Move up,
+ * Move down and Remove. [trailing] sits before the handle.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReorderRow(entry: QueueEntry, held: Boolean, reorder: QueueReorder, entries: () -> List<QueueEntry>,
+                        onTap: () -> Unit, onRemove: () -> Unit, onMove: (QueueEntryId, QueueEntryId?) -> Unit, removeLabel: String,
+                        meta: String?, modifier: Modifier = Modifier, dim: Boolean = false, highlighted: Boolean = false,
+                        stateLabel: String? = null, actions: List<CustomAccessibilityAction> = emptyList(), handle: Boolean = true,
+                        trailing: @Composable RowScope.() -> Unit = {}) {
+    val title = rememberEntryTitle(entry.uri)
     val haptics = LocalHapticFeedback.current
     val reduced = LocalReducedMotion.current
+    val remove by rememberUpdatedState(onRemove)
+    val move by rememberUpdatedState(onMove)
     // Toward end removes (mirrored in Arabic: the dismiss state follows the layout direction).
     val swipe = rememberSwipeToDismissBoxState(positionalThreshold = { it * ListenMotion.REMOVE_SHARE })
     LaunchedEffect(swipe) {
@@ -374,18 +427,16 @@ private fun QueueRow(entry: QueueEntry, current: Boolean, played: Boolean, held:
     }
     LaunchedEffect(swipe) {
         snapshotFlow { swipe.currentValue }.collect {
-            if (it == SwipeToDismissBoxValue.StartToEnd) { haptics.performHapticFeedback(HapticFeedbackType.Confirm); listen.remove(entry) }
+            if (it == SwipeToDismissBoxValue.StartToEnd) { haptics.performHapticFeedback(HapticFeedbackType.Confirm); remove() }
         }
     }
     val moveUp = stringResource(R.string.listen_move_up)
     val moveDown = stringResource(R.string.listen_move_down)
-    val removeLabel = stringResource(R.string.listen_remove)
-    val nowLabel = stringResource(R.string.listen_now)
     val dragLabel = stringResource(R.string.listen_drag)
     fun step(up: Boolean): Boolean {
-        val move = stepMove(entries().map { it.id }, entry.id, up)
-        if (move is StepMove.Before) listen.move(entry.id, move.anchor)
-        return move is StepMove.Before
+        val step = stepMove(entries().map { it.id }, entry.id, up)
+        if (step is StepMove.Before) move(entry.id, step.anchor)
+        return step is StepMove.Before
     }
     SwipeToDismissBox(swipe, modifier = modifier.graphicsLayer {
         if (held) {
@@ -399,39 +450,34 @@ private fun QueueRow(entry: QueueEntry, current: Boolean, played: Boolean, held:
         }
     }) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-            .background(when { held -> MaterialTheme.colorScheme.surfaceContainerHighest; current -> MaterialTheme.colorScheme.secondaryContainer
+            .background(when { held -> MaterialTheme.colorScheme.surfaceContainerHighest; highlighted -> MaterialTheme.colorScheme.secondaryContainer
                 else -> MaterialTheme.colorScheme.surfaceContainerLow })
             .pointerInput(entry.id) {
                 detectDragGesturesAfterLongPress(onDragStart = { reorder.start(entry.id) }, onDragEnd = {
-                    reorder.drop()?.let { (id, before) -> listen.move(id, before) }
+                    reorder.drop()?.let { (id, before) -> move(id, before) }
                 }, onDragCancel = { reorder.cancel(entries()) }) { change, amount -> change.consume(); reorder.drag(amount.y) }
             }
-            .clickable(onClickLabel = null) { listen.jumpTo(entry.id) }
+            .clickable(onClickLabel = null, onClick = onTap)
             .semantics(mergeDescendants = true) {
-                if (current) stateDescription = nowLabel
-                customActions = listOf(CustomAccessibilityAction(moveUp) { step(true) }, CustomAccessibilityAction(moveDown) { step(false) },
-                    CustomAccessibilityAction(removeLabel) { listen.remove(entry); true })
+                if (stateLabel != null) stateDescription = stateLabel
+                customActions = actions + listOf(CustomAccessibilityAction(moveUp) { step(true) }, CustomAccessibilityAction(moveDown) { step(false) },
+                    CustomAccessibilityAction(removeLabel) { remove(); true })
             }
             .padding(start = Space.l), verticalAlignment = Alignment.CenterVertically) {
-            EntryCover(entry.uri, 48.dp, 12.dp, Modifier.alpha(if (played) .6f else 1f))
-            Column(Modifier.weight(1f).padding(horizontal = Space.m, vertical = Space.s).alpha(if (played) .6f else 1f),
+            EntryCover(entry.uri, 48.dp, 12.dp, Modifier.alpha(if (dim) .6f else 1f))
+            Column(Modifier.weight(1f).padding(horizontal = Space.m, vertical = Space.s).alpha(if (dim) .6f else 1f),
                 verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
                 Text(title, Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyLarge.copy(textDirection = titleDirection(title), textAlign = TextAlign.Start),
-                    color = if (current) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
-                if (current || duration != null) Text(listOfNotNull(nowLabel.takeIf { current }, duration?.let(NezzelFormat::durationMillis)).joinToString(" · "),
-                    Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(textAlign = TextAlign.Start),
+                    color = if (highlighted) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
+                if (meta != null) Text(meta, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(textAlign = TextAlign.Start),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
-            // The playing row shows the equalizer where the others have their handle (it still lifts on a long press).
-            if (current) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_equalizer), null, Modifier.alpha(if (playing) 1f else .6f),
-                    tint = MaterialTheme.colorScheme.primary)
-            }
+            trailing()
             // The handle picks the row up at once (no long press); TalkBack uses Move up / Move down instead.
-            else Box(Modifier.size(48.dp).pointerInput(entry.id) {
+            if (handle) Box(Modifier.size(48.dp).pointerInput(entry.id) {
                 detectDragGestures(onDragStart = { reorder.start(entry.id) }, onDragEnd = {
-                    reorder.drop()?.let { (id, before) -> listen.move(id, before) }
+                    reorder.drop()?.let { (id, before) -> move(id, before) }
                 }, onDragCancel = { reorder.cancel(entries()) }) { change, amount -> change.consume(); reorder.drag(amount.y) }
             }.semantics { contentDescription = dragLabel; invisibleToUser() }, contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.ic_drag_handle), null, tint = MaterialTheme.colorScheme.onSurfaceVariant)

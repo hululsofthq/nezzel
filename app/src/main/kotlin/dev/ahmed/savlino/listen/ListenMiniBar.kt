@@ -71,6 +71,7 @@ fun ListenMiniBar(language: String, modifier: Modifier = Modifier) {
     // The queue sheet is a window of its own; hosted here so a tab switch enters nothing new. It opens over a listen
     // page too: a video's page never puts a music bar in this slot.
     ListenSheetHost(language)
+    PlaylistPickHost(language)
     AnimatedVisibility(listen.shows(state), modifier,
         enter = if (reduced) fadeIn(tween(150)) else slideInVertically(tween(400, easing = Motion.EaseOut)) { it } + fadeIn(tween(150)),
         exit = if (reduced) fadeOut(tween(100)) else slideOutVertically(tween(200)) { it } + fadeOut(tween(200))) {
