@@ -61,7 +61,7 @@ open class NezzelApplication : Application(), Configuration.Provider {
     }
     /** Opt-in private copy of statuses (app storage only); off until the person turns it on in Settings. */
     val statusArchive by lazy {
-        dev.ahmed.savlino.statuses.StatusArchive(java.io.File(filesDir, "status-archive"), { contentResolver.openInputStream(it) }, {
+        dev.ahmed.savlino.statuses.StatusArchive(java.io.File(filesDir, dev.ahmed.savlino.statuses.StatusArchive.DIRECTORY), { contentResolver.openInputStream(it) }, {
             dev.ahmed.savlino.statuses.ArchiveSettings(preferences.statusArchive, preferences.statusArchiveDays,
                 preferences.statusArchiveCapMb * 1_000_000L)
         })

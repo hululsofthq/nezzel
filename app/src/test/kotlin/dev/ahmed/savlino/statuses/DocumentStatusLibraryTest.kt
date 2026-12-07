@@ -456,6 +456,84 @@ class DocumentStatusLibraryTest {
         assertEquals(0, provider.writes)
     }
 
+    @Test fun keptStatusSavedMarkSurvivesReloadWithHashedKeyOnlyAndPrunesWhenDeleted() = runBlocking<Unit> {
+        seedPhone()
+        val library = library()
+        library.onPicked(tree("Android/media"))
+        val archiveRoot = File(app.cacheDir, "archive-kept-test").apply { deleteRecursively() }
+        val archive = StatusArchive(archiveRoot, { app.contentResolver.openInputStream(it) },
+            { ArchiveSettings(true, 7, 50L * 1024 * 1024) }, { 1_000_000_000L }, { 10_000L })
+        val live = ready(library.load()).items
+        assertEquals(4, archive.copy(live))
+        // WhatsApp removes b.mp4 so it surfaces as a kept item.
+        assertTrue(File(root, "$wa/accounts/1001/Media/.Statuses/b.mp4").delete())
+        val afterRemoval = ready(library.load()).items
+        val kept = archive.gone(afterRemoval).single()
+        assertTrue(kept.archived)
+        assertFalse(kept.saved)
+
+        assertEquals(StatusSaveResult.Saved(savedUri()), library.saveOne(kept))
+        val rawPrefs = marksPrefs.getString("saved", null).orEmpty()
+        assertTrue(rawPrefs.isNotEmpty())
+        assertFalse(rawPrefs.contains("b.mp4"))
+        assertFalse(rawPrefs.contains("com.whatsapp"))
+        assertFalse(rawPrefs.contains("file://"))
+
+        // Reloading a fresh library keeps the saved mark and savedUri on the kept item.
+        val reloaded = library()
+        val reloadedLive = ready(reloaded.load()).items
+        val hydrated = reloaded.applySavedMarks(archive.gone(reloadedLive))
+        assertEquals(listOf(true), hydrated.map { it.saved })
+        assertEquals(savedUri(), reloaded.savedUri(kept))
+
+        // Deleting the saved copy from Downloads clears the kept mark too.
+        assertEquals(1, app.contentResolver.delete(savedUri(), null, null))
+        val afterDelete = library()
+        val liveAfterDelete = ready(afterDelete.load()).items
+        assertEquals(listOf(false), afterDelete.applySavedMarks(archive.gone(liveAfterDelete)).map { it.saved })
+        assertEquals("", marksPrefs.getString("saved", null))
+        archiveRoot.deleteRecursively()
+    }
+
+    @Test fun liveSavedStatusCarriesItsMarkWhenArchivedAndStaysSavedAfterWhatsAppDeletesIt() = runBlocking<Unit> {
+        seedPhone()
+        val library = library()
+        library.onPicked(tree("Android/media"))
+        val archiveRoot = File(app.cacheDir, "archive-carry-test").apply { deleteRecursively() }
+        val archive = StatusArchive(archiveRoot, { app.contentResolver.openInputStream(it) },
+            { ArchiveSettings(true, 7, 50L * 1024 * 1024) }, { 1_000_000_000L }, { 10_000L })
+        val live = ready(library.load()).items
+        val savedLive = live.first() // b.mp4
+        val unsavedLive = live[1] // d.webp
+        assertEquals(StatusSaveResult.Saved(savedUri()), library.saveOne(savedLive))
+        assertEquals(4, archive.copy(live))
+        library.carrySavedMark(savedLive)
+        library.carrySavedMark(unsavedLive) // no valid mark: must not invent one
+
+        val rawPrefs = marksPrefs.getString("saved", null).orEmpty()
+        assertFalse(rawPrefs.contains("b.mp4"))
+        assertFalse(rawPrefs.contains("com.whatsapp"))
+        assertFalse(rawPrefs.contains("archive-carry-test"))
+
+        // WhatsApp removes both b.mp4 (saved) and d.webp (unsaved).
+        assertTrue(File(root, "$wa/accounts/1001/Media/.Statuses/b.mp4").delete())
+        assertTrue(File(root, "$biz/Media/.Statuses/d.webp").delete())
+        val reloaded = library()
+        val reloadedLive = ready(reloaded.load()).items
+        val hydrated = reloaded.applySavedMarks(archive.gone(reloadedLive))
+        assertEquals(2, hydrated.size)
+        assertTrue("saved live item keeps saved mark when kept", hydrated.first { it.isVideo }.saved)
+        assertFalse("unsaved live item stays unsaved when kept", hydrated.first { !it.isVideo }.saved)
+        assertEquals(savedUri(), reloaded.savedUri(hydrated.first { it.isVideo }))
+
+        // Deleting the saved copy clears the carried kept mark on reload.
+        assertEquals(1, app.contentResolver.delete(savedUri(), null, null))
+        val afterDelete = library()
+        val liveAfterDelete = ready(afterDelete.load()).items
+        assertTrue(afterDelete.applySavedMarks(archive.gone(liveAfterDelete)).none { it.saved })
+        archiveRoot.deleteRecursively()
+    }
+
     private inner class SavedMediaProvider : ContentProvider() {
         val ids = mutableSetOf(1L)
         var queries = 0

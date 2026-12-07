@@ -56,6 +56,10 @@ interface StatusLibrary {
     suspend fun saveOne(item: StatusItem): StatusSaveResult
     /** The saved copy of an already-saved [item] (null if unknown, e.g. a legacy mark without its file). */
     suspend fun savedUri(item: StatusItem): Uri? = null
+    /** Hydrates saved marks onto archived items from the local mark store. */
+    suspend fun applySavedMarks(items: List<StatusItem>): List<StatusItem> = items
+    /** Carries a live status's valid saved mark onto its archived twin (hashed keys only). */
+    suspend fun carrySavedMark(liveItem: StatusItem) {}
     /** The status was opened in the viewer: it stays done (dimmed) on later loads while its file exists. */
     fun markDone(item: StatusItem) {}
     /** The tab showed at least one unsaved status in this visit (counts only). */

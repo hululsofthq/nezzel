@@ -317,7 +317,7 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
             }
         }
     }
-    state.preview?.let { opened -> StatusViewer(state, opened, media, language) }
+    state.preview?.let { opened -> StatusViewer(state, opened, media, language, snackbar) }
 }
 
 /**
@@ -1212,22 +1212,37 @@ private fun SaveBar(state: StatusesState, language: String) {
 
 /** The shared swipe viewer over the open account's current filter; Save sits in its top bar, and the viewer stays on the page after it. */
 @Composable
-private fun StatusViewer(state: StatusesState, opened: StatusItem, media: StatusMedia, language: String) {
+private fun StatusViewer(state: StatusesState, opened: StatusItem, media: StatusMedia, language: String, snackbar: SnackbarHostState) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val items = state.previewItems
-    val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType, timeMillis = it.lastModifiedMillis, shareable = !it.archived) } }
+    val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType, timeMillis = it.lastModifiedMillis) } }
     val start = rememberViewerStart(pages, opened.uri)
     val pictures = remember(media, items) {
         val byUri = items.associateBy { it.uri }
         MediaPictures { uri, _, size -> byUri[uri]?.let { media.thumbnail(it, size) } }
     }
-    // A kept copy is a file in app storage that other apps can't open: Share and Open with do nothing for it.
+    suspend fun shareUri(item: ViewerItem): android.net.Uri? = if (item.uri.scheme == "file") {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            dev.ahmed.savlino.statuses.StatusArchive.shareUri(context, item.uri)
+        }
+    } else item.uri
     fun launch(intent: Intent) = try { context.startActivity(intent) } catch (_: ActivityNotFoundException) { } catch (_: SecurityException) { }
         catch (_: android.os.FileUriExposedException) { }
+    fun launchExternal(item: ViewerItem, build: (android.net.Uri, String) -> Intent) {
+        if (item.uri.scheme != "file") { launch(build(item.uri, item.mimeType)); return }
+        scope.launch {
+            val uri = shareUri(item)
+            if (uri == null) snackbar.showSnackbar(context.getString(R.string.share_file_unavailable))
+            else launch(build(uri, item.mimeType))
+        }
+    }
     val confirm = dev.ahmed.savlino.viewer.rememberViewerConfirm()
     CompositionLocalProvider(LocalMediaPictures provides pictures) {
         MediaViewer(pages, start, language, onClose = state::closePreview,
-            onShare = { launch(ViewerIntents.share(it)) }, onOpenWith = { launch(ViewerIntents.openWith(it)) },
+            onShare = { launchExternal(it) { uri, mime -> ViewerIntents.share(uri, mime) } },
+            onOpenWith = { launchExternal(it) { uri, mime -> ViewerIntents.openWith(uri, mime) } },
+            resolveShareUri = { shareUri(it) },
             onPageClosed = { index -> items.getOrNull(index)?.let { state.reveal = it.uri } }) { page ->
             val item = items.firstOrNull { it.uri == page.uri } ?: return@MediaViewer
             // Shown in the viewer: done from now on.

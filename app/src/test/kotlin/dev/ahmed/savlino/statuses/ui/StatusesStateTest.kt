@@ -720,4 +720,58 @@ class StatusesStateTest {
         assertTrue(state.visible.any { it.uri == items[7].uri })
         assertEquals(1, state.weight(items[7].uri))
     }
+
+    @Test fun keptStatusStaysSavedAfterRescanAndLiveSavedStatusCarriesItsMarkWhenKept() = kotlinx.coroutines.runBlocking {
+        val live = item(1, false)
+        val keptOfLive = live.copy(uri = android.net.Uri.parse("file:///kept/live-1.jpg"), archived = true)
+        val keptOnly = item(2, true).copy(uri = android.net.Uri.parse("file:///kept/only-2.mp4"), archived = true)
+        val base = FakeStatusLibrary(ready(listOf(live)))
+        val markedKept = java.util.concurrent.CopyOnWriteArraySet<android.net.Uri>()
+        val carried = java.util.concurrent.CopyOnWriteArraySet<android.net.Uri>()
+        val library = object : dev.ahmed.savlino.statuses.StatusLibrary by base {
+            override suspend fun saveOne(item: StatusItem): StatusSaveResult = base.saveOne(item).also {
+                if (it is StatusSaveResult.Saved && item.archived) markedKept += item.uri
+            }
+            override suspend fun applySavedMarks(items: List<StatusItem>): List<StatusItem> =
+                items.map { if (it.uri in markedKept) it.copy(saved = true) else it }
+            override suspend fun carrySavedMark(liveItem: StatusItem) {
+                if (liveItem.uri == live.uri) { carried += liveItem.uri; markedKept += keptOfLive.uri }
+            }
+        }
+        var goneList = listOf(keptOnly)
+        val archive = object : KeptStatuses {
+            override val on = true
+            override suspend fun copy(items: List<StatusItem>) = items.size
+            override fun gone(liveItems: List<StatusItem>) = goneList
+            override fun isArchived(liveItem: StatusItem) = liveItem.uri == live.uri
+        }
+        val job = kotlinx.coroutines.SupervisorJob()
+        val scope = kotlinx.coroutines.CoroutineScope(coroutineContext + job)
+        suspend fun waitFor(check: () -> Boolean) {
+            kotlinx.coroutines.withTimeout(5_000) { while (!check()) kotlinx.coroutines.delay(5) }
+        }
+        try {
+            val state = StatusesState(library, scope, archive = archive)
+            state.refresh()
+            waitFor { base.loads >= 1 && state.visible.any { it.uri == keptOnly.uri } }
+            assertFalse(state.visible.first { it.uri == keptOnly.uri }.saved)
+
+            // Saving a kept status survives finishRun() -> refresh() -> withKept().
+            state.save(listOf(keptOnly))
+            waitFor { !state.saving && base.loads >= 2 && state.visible.firstOrNull { it.uri == keptOnly.uri }?.saved == true }
+            assertTrue(state.visible.first { it.uri == keptOnly.uri }.saved)
+
+            // Saving a live status carries its mark onto the archived twin before WhatsApp removes the live copy.
+            state.save(listOf(live))
+            waitFor { !state.saving && base.loads >= 3 && live.uri in carried }
+            base.access = ready(emptyList())
+            goneList = listOf(keptOfLive, keptOnly)
+            state.refresh()
+            waitFor { base.loads >= 4 && state.visible.none { it.uri == live.uri } && state.visible.any { it.uri == keptOfLive.uri } }
+            assertTrue(state.visible.first { it.uri == keptOfLive.uri }.saved)
+            assertTrue(state.visible.first { it.uri == keptOnly.uri }.saved)
+        } finally {
+            job.cancel()
+        }
+    }
 }

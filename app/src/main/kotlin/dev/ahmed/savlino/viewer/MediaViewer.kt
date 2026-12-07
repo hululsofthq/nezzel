@@ -81,6 +81,7 @@ import kotlinx.coroutines.launch
 fun MediaViewer(items: List<ViewerItem>, start: Int, language: String, onClose: () -> Unit,
                 onShare: (ViewerItem) -> Unit, onOpenWith: (ViewerItem) -> Unit,
                 library: Set<android.net.Uri>? = null, onPageClosed: (Int) -> Unit = {},
+                resolveShareUri: (suspend (ViewerItem) -> android.net.Uri?)? = null,
                 actions: @Composable RowScope.(ViewerItem) -> Unit = {}) {
     val host = LocalViewerHost.current
     // The index (in [items]) of the page the user was on when the viewer closed, reported just before [onClose].
@@ -93,7 +94,7 @@ fun MediaViewer(items: List<ViewerItem>, start: Int, language: String, onClose: 
         { if (!fired) { fired = true; latestPageClosed(lastPage[0]); latestOnClose() } }
     }
     // Tests and captures without the app host draw the viewer where it is composed.
-    if (host == null) { if (items.isNotEmpty()) ViewerScreen(items, start, language, closed, onShare, onOpenWith, actions, lastPage); return }
+    if (host == null) { if (items.isNotEmpty()) ViewerScreen(items, start, language, closed, onShare, onOpenWith, resolveShareUri, actions, lastPage); return }
     // These three share one restore slot and are handed back in order: all of them before any return, or a restore
     // with an empty list (library not loaded yet) leaves `shown` for the next viewer's `id` (field crash, 0.5.2-0.5.4).
     val id = androidx.compose.runtime.saveable.rememberSaveable { java.util.UUID.randomUUID().toString() }
@@ -117,7 +118,7 @@ fun MediaViewer(items: List<ViewerItem>, start: Int, language: String, onClose: 
     val stillThere = kept.turn != turn || onScreen == null || items.getOrNull(lastPage[0])?.uri == onScreen
     if ((playing == null || kept.turn != turn || items.any { it.uri == playing }) && stillThere) { kept.items = items; kept.turn = turn }
     // Read when drawn: a tap's new page draws in the same frame as this screen, before the new content is handed over.
-    val content: @Composable () -> Unit = { key(shown, turn) { ViewerScreen(kept.items, shown, language, closed, onShare, onOpenWith, actions, lastPage) } }
+    val content: @Composable () -> Unit = { key(shown, turn) { ViewerScreen(kept.items, shown, language, closed, onShare, onOpenWith, resolveShareUri, actions, lastPage) } }
     SideEffect { request.locals = locals; request.content = content; request.onClose = closed }
     DisposableEffect(host, request) { host.show(request); onDispose { host.dismiss(request) } }
     val tap = host.tapped
@@ -163,6 +164,7 @@ private class KeptPages(var items: List<ViewerItem>, var turn: Int)
 @Composable
 private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, onClose: () -> Unit,
                          onShare: (ViewerItem) -> Unit, onOpenWith: (ViewerItem) -> Unit,
+                         resolveShareUri: (suspend (ViewerItem) -> android.net.Uri?)?,
                          actions: @Composable RowScope.(ViewerItem) -> Unit, lastPage: IntArray) {
     val playback = rememberViewerPlayback()
     val openedBefore = androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -216,7 +218,7 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
     val sharer = LocalFileSharer.current
     val shareScope = rememberCoroutineScope()
     var shareBusy by remember { mutableStateOf(false) }
-    var sharing by remember { mutableStateOf<Pair<ViewerItem, List<ShareTarget>>?>(null) }
+    var sharing by remember { mutableStateOf<Triple<ViewerItem, android.net.Uri, List<ShareTarget>>?>(null) }
     // The settled music page with its player can shrink into the bar; a player that attaches late registers it then.
     val shrinkable = items.getOrNull(pager.settledPage)?.takeIf { host != null && it.isAudio &&
         (ownedPlayer != null || ownedState == dev.ahmed.savlino.playback.PlaybackState.Loading) && playback.item?.uri == it.uri }
@@ -333,8 +335,11 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
                             shareBusy = true
                             shareScope.launch {
                                 try {
+                                    val uri = if (resolveShareUri != null) resolveShareUri(item) else item.uri
+                                    // Gone (expired from the archive): the sharer's own readability check says "no longer available".
+                                    if (uri == null) { sharer.share(android.net.Uri.EMPTY, item.mimeType, null); return@launch }
                                     val targets = sharer.targets(item.mimeType)
-                                    if (targets.isEmpty()) onShare(item) else sharing = item to targets
+                                    if (targets.isEmpty()) onShare(item.copy(uri = uri)) else sharing = Triple(item, uri, targets)
                                 } finally { shareBusy = false }
                             }
                         }
@@ -351,8 +356,8 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
             }
         }
     }
-    sharing?.let { (item, targets) ->
-        ShareTargetsSheet(targets, onPick = { target -> sharer?.share(item.uri, item.mimeType, target) },
+    sharing?.let { (item, uri, targets) ->
+        ShareTargetsSheet(targets, onPick = { target -> sharer?.share(uri, item.mimeType, target) },
             onDismiss = { sharing = null })
     }
 }

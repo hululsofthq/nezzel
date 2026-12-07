@@ -42,6 +42,13 @@
             <meta-data android:name="androidx.work.WorkManagerInitializer" tools:node="remove" />
             <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" />
         </provider>
+        <!-- Kept statuses only: grants read-only temporary access to one archived file for Share / Open with. -->
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.status-archive"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/status_archive_paths" />
+        </provider>
         <service android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync" tools:node="merge" />
         <service android:name=".playback.AudioPlaybackService" android:exported="true"

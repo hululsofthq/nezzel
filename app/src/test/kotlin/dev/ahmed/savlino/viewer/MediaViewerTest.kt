@@ -43,7 +43,7 @@ class MediaViewerTest {
     private val players = mutableListOf<dev.ahmed.savlino.playback.RecordingPlayer>()
     private val playback = dev.ahmed.savlino.playback.PlaybackEnvironment(activity,
         dev.ahmed.savlino.playback.PlayerFactory { _, _ -> dev.ahmed.savlino.playback.RecordingPlayer().also(players::add) }, sizeOf = { 10L })
-    @After fun close() { controller.pause().stop().destroy() }
+    @After fun close() { controller.pause().stop().destroy(); dev.ahmed.savlino.statuses.resetFileProviderCache() }
 
     // 2024-03-05 15:42 UTC on pictures 2 and 5; the others carry no time.
     // Picture 4 is a file only this app can read (a kept status).
@@ -294,5 +294,52 @@ class MediaViewerTest {
         compose.mainClock.autoAdvance = true
         compose.mainClock.advanceTimeBy(1_000); compose.waitForIdle()
         assertEquals(listOf(2), closedAt)
+    }
+
+    @Test fun shareTargetsSheetUsesResolvedShareUriInsteadOfRawFileUri() {
+        dev.ahmed.savlino.statuses.resetFileProviderCache()
+        val pm = shadowOf(activity.packageManager)
+        pm.installPackage(android.content.pm.PackageInfo().apply {
+            packageName = FileShare.WHATSAPP
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = FileShare.WHATSAPP; enabled = true; nonLocalizedLabel = "WhatsApp"
+            }
+        })
+        val sendComponent = android.content.ComponentName(FileShare.WHATSAPP, "${FileShare.WHATSAPP}.Send")
+        pm.addActivityIfNotPresent(sendComponent)
+        pm.addIntentFilterForActivity(sendComponent, android.content.IntentFilter(android.content.Intent.ACTION_SEND, "image/jpeg")
+            .apply { addCategory(android.content.Intent.CATEGORY_DEFAULT) })
+
+        val dir = java.io.File(activity.filesDir, "${dev.ahmed.savlino.statuses.StatusArchive.DIRECTORY}/com.whatsapp/1").apply { mkdirs() }
+        val keptFile = java.io.File(dir, "1700000000000-3-0123456789abcdef.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        try {
+            val keptViewerItem = ViewerItem(Uri.fromFile(keptFile), false, "image/jpeg")
+            activity.setContent {
+                NezzelTheme(ThemePref.Light, false) {
+                    val scope = rememberCoroutineScope()
+                    val sharer = remember { FileSharer(activity, UsageEvents.None, scope, { shareMessages += it }, kotlinx.coroutines.Dispatchers.Unconfined) }
+                    CompositionLocalProvider(LocalMediaPictures provides pictures, LocalPlaybackEnvironment provides playback,
+                        LocalFileSharer provides sharer) {
+                        MediaViewer(listOf(keptViewerItem), 0, "en", {}, onShare = { shared += it }, onOpenWith = {},
+                            resolveShareUri = { dev.ahmed.savlino.statuses.StatusArchive.shareUri(activity, it.uri) })
+                    }
+                }
+            }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription(activity.getString(R.string.share_file)).performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("WhatsApp").performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
+            compose.waitForIdle()
+            val chooser = requireNotNull(shadowOf(activity).nextStartedActivity)
+            assertEquals(android.content.Intent.ACTION_CHOOSER, chooser.action)
+            val send = requireNotNull(chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT, android.content.Intent::class.java))
+            val uri = requireNotNull(send.getParcelableExtra(android.content.Intent.EXTRA_STREAM, Uri::class.java))
+            assertEquals("content", uri.scheme)
+            assertEquals(dev.ahmed.savlino.statuses.StatusArchive.authority(activity), uri.authority)
+            assertEquals(uri, send.clipData!!.getItemAt(0).uri)
+            assertTrue(shareMessages.isEmpty())
+        } finally {
+            java.io.File(activity.filesDir, dev.ahmed.savlino.statuses.StatusArchive.DIRECTORY).deleteRecursively()
+        }
     }
 }

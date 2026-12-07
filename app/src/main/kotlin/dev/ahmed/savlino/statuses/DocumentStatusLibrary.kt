@@ -40,6 +40,7 @@ class DocumentStatusLibrary(
     private val resolver = context.contentResolver
     private val packages = context.packageManager
     private val marks = StatusMarks(context.getSharedPreferences("nezzel-status-marks", Context.MODE_PRIVATE))
+    private val validatedSaved = java.util.concurrent.atomic.AtomicBoolean(false)
 
     override fun grantIntent(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         .putExtra(DocumentsContract.EXTRA_INITIAL_URI,
@@ -98,6 +99,7 @@ class DocumentStatusLibrary(
         val seen = marks.seen()
         val done = marks.done()
         val saved = marks.saved(resolver)
+        validatedSaved.set(true)
         val items = listed.map { (source, entry) ->
             val (walk, child) = entry
             StatusItem(DocumentsContract.buildDocumentUriUsingTree(walk.tree, child.documentId), source,
@@ -128,9 +130,11 @@ class DocumentStatusLibrary(
             // The mark is written in here too: coming back from another dispatcher would drop the result of a cancelled caller.
             withContext(NonCancellable) {
                 copy(StatusSaveSource(item.uri, item.mimeType, item.sizeBytes, item.lastModifiedMillis), signal).also { result ->
-                    // A kept copy (app storage) has no document id: nothing to mark.
-                    if (result is StatusSaveResult.Saved && !item.archived) withContext(io) {
-                        marks.markSaved(DocumentsContract.getDocumentId(item.uri), item.sizeBytes, item.lastModifiedMillis, result.uri)
+                    if (result is StatusSaveResult.Saved) {
+                        val id = markId(item)
+                        if (id != null) withContext(io) {
+                            marks.markSaved(id, item.sizeBytes, item.lastModifiedMillis, result.uri)
+                        }
                     }
                 }
             }
@@ -140,8 +144,29 @@ class DocumentStatusLibrary(
     }
 
     override suspend fun savedUri(item: StatusItem): Uri? = withContext(io) {
-        val id = try { DocumentsContract.getDocumentId(item.uri) } catch (_: IllegalArgumentException) { return@withContext null }
+        val id = markId(item) ?: return@withContext null
         marks.savedUri(id, item.sizeBytes, item.lastModifiedMillis)
+    }
+
+    override suspend fun applySavedMarks(items: List<StatusItem>): List<StatusItem> = withContext(io) {
+        if (items.isEmpty()) return@withContext items
+        val saved = if (validatedSaved.getAndSet(false)) marks.savedKeys() else marks.saved(resolver)
+        items.map { item ->
+            val id = markId(item)
+            val marked = id != null && marks.isSaved(saved, id, item.sizeBytes, item.lastModifiedMillis)
+            if (marked == item.saved) item else item.copy(saved = marked)
+        }
+    }
+
+    override suspend fun carrySavedMark(liveItem: StatusItem) {
+        if (liveItem.archived) return
+        val liveId = try { DocumentsContract.getDocumentId(liveItem.uri) } catch (_: IllegalArgumentException) { return }
+        val keptId = StatusArchive.markId(liveItem) ?: return
+        withContext(io) { marks.carrySaved(liveId, keptId, liveItem.sizeBytes, liveItem.lastModifiedMillis) }
+    }
+
+    private fun markId(item: StatusItem): String? = if (item.archived) StatusArchive.markId(item) else {
+        try { DocumentsContract.getDocumentId(item.uri) } catch (_: IllegalArgumentException) { null }
     }
 
     override fun markDone(item: StatusItem) {
@@ -275,6 +300,8 @@ internal class StatusMarks(private val prefs: SharedPreferences) {
         return kept.keys
     }
 
+    @Synchronized fun savedKeys(): Set<String> = savedEntries().keys
+
     fun isSaved(saved: Set<String>, documentId: String, size: Long?, modified: Long?) =
         savedKey(documentId, size, modified)?.let { it in saved } == true
 
@@ -287,6 +314,20 @@ internal class StatusMarks(private val prefs: SharedPreferences) {
         saved.remove(key)
         saved[key] = uri.toString()
         writeSaved(saved)
+    }
+
+    /** Copies an existing saved mark onto another hashed key; no-op when absent or already identical. */
+    @Synchronized fun carrySaved(fromId: String, toId: String, size: Long?, modified: Long?) {
+        val fromKey = savedKey(fromId, size, modified) ?: return
+        val toKey = savedKey(toId, size, modified) ?: return
+        val saved = savedEntries()
+        if (fromKey !in saved) return
+        val uri = saved[fromKey]
+        if (toKey in saved && saved[toKey] == uri) return
+        val next = saved.toMutableMap()
+        next.remove(toKey)
+        next[toKey] = uri
+        writeSaved(next)
     }
 
     /** Null before the first load: nothing counts as new without a previous visit. */

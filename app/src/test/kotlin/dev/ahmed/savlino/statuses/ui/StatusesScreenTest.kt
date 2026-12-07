@@ -42,7 +42,7 @@ class StatusesScreenTest {
     private val controller = Robolectric.buildActivity(ComponentActivity::class.java).create().start().resume().visible()
     private val activity get() = controller.get()
     private fun s(id: Int) = activity.getString(id)
-    @After fun close() { controller.pause().stop().destroy() }
+    @After fun close() { controller.pause().stop().destroy(); dev.ahmed.savlino.statuses.resetFileProviderCache() }
 
     private val media = FakeStatusMedia()
     private fun show(library: StatusLibrary?, duplicates: StatusDuplicateFinder = fixedDuplicates(emptyList()), kept: KeptStatuses? = null) {
@@ -557,6 +557,52 @@ class StatusesScreenTest {
         compose.onNode(viewerSave()).performClick()
         compose.waitForIdle()
         assertTrue(library.saved.single().archived)
+    }
+
+    @Test fun keptStatusInViewerSharesAndOpensWithScopedFileProviderUri() {
+        dev.ahmed.savlino.statuses.resetFileProviderCache()
+        val dir = java.io.File(activity.filesDir, "${dev.ahmed.savlino.statuses.StatusArchive.DIRECTORY}/com.whatsapp/1").apply { mkdirs() }
+        val file = java.io.File(dir, "1700000000000-4-4.jpg").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        try {
+            val keptStatus = item(51, false).copy(uri = android.net.Uri.fromFile(file), sizeBytes = 4L, archived = true)
+            val kept = FakeKept(true, listOf(keptStatus))
+            show(FakeStatusLibrary(ready()), kept = kept)
+            compose.waitUntil(5_000) { kept.copied.isNotEmpty() }
+            val keptTile = hasContentDescription(s(R.string.statuses_kept), substring = true) and hasClickAction()
+            compose.waitUntil(5_000) { compose.onAllNodes(keptTile).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(keptTile).performScrollTo().performClick()
+            compose.waitForIdle()
+
+            val expectedAuthority = dev.ahmed.savlino.statuses.StatusArchive.authority(activity)
+            val grantMask = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+
+            compose.onNode(hasContentDescription(s(R.string.share_file)) and hasAnyAncestor(viewer())).performClick()
+            var shareChooser: Intent? = null
+            compose.waitUntil(5_000) { shareChooser = shadowOf(activity).nextStartedActivity; shareChooser != null }
+            assertEquals(Intent.ACTION_CHOOSER, shareChooser!!.action)
+            val send = requireNotNull(shareChooser!!.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+            val sendUri = requireNotNull(send.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java))
+            assertEquals(Intent.ACTION_SEND, send.action)
+            assertEquals("content", sendUri.scheme)
+            assertEquals(expectedAuthority, sendUri.authority)
+            assertEquals(sendUri, send.clipData!!.getItemAt(0).uri)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.flags and grantMask)
+
+            compose.onNode(hasContentDescription(s(R.string.saved_open_with)) and hasAnyAncestor(viewer())).performClick()
+            var openChooser: Intent? = null
+            compose.waitUntil(5_000) { openChooser = shadowOf(activity).nextStartedActivity; openChooser != null }
+            assertEquals(Intent.ACTION_CHOOSER, openChooser!!.action)
+            val view = requireNotNull(openChooser!!.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+            val viewUri = requireNotNull(view.data)
+            assertEquals(Intent.ACTION_VIEW, view.action)
+            assertEquals("content", viewUri.scheme)
+            assertEquals(expectedAuthority, viewUri.authority)
+            assertEquals(viewUri, view.clipData!!.getItemAt(0).uri)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, view.flags and grantMask)
+        } finally {
+            java.io.File(activity.filesDir, dev.ahmed.savlino.statuses.StatusArchive.DIRECTORY).deleteRecursively()
+        }
     }
 
     @Test fun anArchiveTurnedOffChangesNothing() {

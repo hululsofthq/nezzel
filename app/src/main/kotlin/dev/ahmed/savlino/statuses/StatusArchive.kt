@@ -1,6 +1,8 @@
 package dev.ahmed.savlino.statuses
 
+import android.content.Context
 import android.net.Uri
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -145,7 +147,7 @@ class StatusArchive(
     }
 
     /** True when this live item already has an archived copy: the tab drops that archived twin and shows only archived items that are no longer live. */
-    fun isArchived(live: StatusItem): Boolean = runCatching { fileFor(live).exists() }.getOrDefault(false)
+    override fun isArchived(live: StatusItem): Boolean = runCatching { fileFor(live).exists() }.getOrDefault(false)
 
     private fun copyOne(item: StatusItem, target: File, room: Long, started: Int): Boolean {
         val temp = tempFor(target)
@@ -187,11 +189,6 @@ class StatusArchive(
         return File(File(File(root, safe(item.source.packageName)), item.source.accountIndex.toString()), name)
     }
 
-    private fun nameOf(item: StatusItem): String {
-        val extension = extensionOf(item)
-        return "${item.lastModifiedMillis ?: 0}-${item.sizeBytes ?: 0}-${hash(item.uri)}.$extension"
-    }
-
     private fun files(): List<File> = root.walkTopDown().filter { it.isFile && !it.name.endsWith(TEMP) }.toList()
 
     private fun sweepTemp() { root.walkTopDown().filter { it.isFile && it.name.endsWith(TEMP) && it !in activeTemps }.forEach { it.delete() } }
@@ -204,10 +201,42 @@ class StatusArchive(
     }
 
     companion object {
+        const val DIRECTORY = "status-archive"
         const val MIN_FREE_BYTES = 500L * 1024 * 1024
         const val DAY_MILLIS = 24L * 60 * 60 * 1000
         private const val TEMP = ".tmp"
         private val VIDEO_EXTENSIONS = setOf("mp4", "3gp", "mkv", "webm")
+
+        fun authority(context: Context): String = "${context.packageName}.$DIRECTORY"
+
+        /** Temporary read-only FileProvider URI for a file inside [DIRECTORY]; null for anything outside, missing, temp, or traversal. */
+        fun shareUri(context: Context, uri: Uri): Uri? {
+            if (uri.scheme != "file") return null
+            val path = uri.path ?: return null
+            if (path.split('/', '\\').any { it == ".." } || uri.pathSegments.any { it == ".." }) return null
+            return try {
+                val dir = File(context.filesDir, DIRECTORY).canonicalFile
+                val target = File(path).canonicalFile
+                val prefix = dir.path.let { if (it.endsWith(File.separator)) it else it + File.separator }
+                if (!target.path.startsWith(prefix) || !target.isFile || target.name.endsWith(TEMP)) null
+                else FileProvider.getUriForFile(context, authority(context), target)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        internal fun nameOf(item: StatusItem): String =
+            "${item.lastModifiedMillis ?: 0}-${item.sizeBytes ?: 0}-${hash(item.uri)}.${extensionOf(item)}"
+
+        /** Stable identity for an archived status (or the archived twin of a live one); always hashed before storage. */
+        internal fun markId(item: StatusItem): String? {
+            val fileName = if (item.archived) {
+                item.uri.path?.let { File(it).name }?.takeIf { it.isNotEmpty() } ?: return null
+            } else {
+                nameOf(item)
+            }
+            return "kept\u0000${safe(item.source.packageName)}\u0000${item.source.accountIndex}\u0000$fileName"
+        }
 
         internal fun safe(name: String) = name.filter { it.isLetterOrDigit() || it == '.' || it == '_' }.takeIf { it.any { c -> c != '.' } } ?: "app"
 

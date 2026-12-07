@@ -22,7 +22,7 @@ data class ViewerItem(val uri: Uri, val isVideo: Boolean, val mimeType: String, 
     val isAudio: Boolean = false,
     /** When the file was made or posted (epoch millis); shown beside the position under the top bar, hidden when null. */
     val timeMillis: Long? = null,
-    /** False for files only this app can read (kept statuses): no Share or Open with, which other apps couldn't open. */
+    /** False for files only this app can read: no Share or Open with, which other apps couldn't open. */
     val shareable: Boolean = true,
     /** True in Downloads: [timeMillis] is when the file was saved, and the line says so ("Saved 3 Dec, 9:14 PM"). */
     val savedTime: Boolean = false,
@@ -97,11 +97,13 @@ fun systemPictures(context: Context) = MediaPictures { uri, kind, size ->
 
 /** Share and Open with for a file the app can read; the chooser gets a read grant for just that file. */
 object ViewerIntents {
-    fun share(item: ViewerItem): Intent = Intent.createChooser(Intent(Intent.ACTION_SEND).setType(item.mimeType)
-        .putExtra(Intent.EXTRA_STREAM, item.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        .apply { clipData = ClipData.newRawUri("", item.uri) }, null)
-    fun openWith(item: ViewerItem): Intent = Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri, item.mimeType)
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("", item.uri) }, null)
+    fun share(item: ViewerItem): Intent = share(item.uri, item.mimeType)
+    fun share(uri: Uri, mimeType: String): Intent = Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mimeType)
+        .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        .apply { clipData = ClipData.newRawUri("", uri) }, null)
+    fun openWith(item: ViewerItem): Intent = openWith(item.uri, item.mimeType)
+    fun openWith(uri: Uri, mimeType: String): Intent = Intent.createChooser(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeType)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("", uri) }, null)
 }
 
 /**

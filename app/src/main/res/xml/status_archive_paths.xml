@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Opt-in kept statuses only: no other app-private files, cache, or external storage. -->
+    <files-path name="kept" path="status-archive/" />
+</paths>

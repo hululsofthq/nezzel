@@ -34,6 +34,7 @@ interface KeptStatuses {
     val on: Boolean
     suspend fun copy(items: List<StatusItem>): Int
     fun gone(live: List<StatusItem>): List<StatusItem>
+    fun isArchived(live: StatusItem): Boolean = false
 }
 
 val LocalKeptStatuses = androidx.compose.runtime.staticCompositionLocalOf<KeptStatuses?> { null }
@@ -473,13 +474,18 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
      */
     private suspend fun withKept(loaded: StatusAccess): StatusAccess {
         val archive = archive ?: return loaded
+        val library = library ?: return loaded
         // The switch is a preference already in memory: read here, so an archive that is off costs the scan no thread hop.
         if (loaded !is StatusAccess.Ready || !archive.on) return loaded
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            try { archive.copy(loaded.items) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+            try {
+                archive.copy(loaded.items)
+                for (item in loaded.items) if (item.saved && archive.isArchived(item)) library.carrySavedMark(item)
+            } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
         }
-        val gone = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { archive.gone(loaded.items) }.getOrDefault(emptyList()) }
-        if (gone.isEmpty()) return loaded
+        val rawGone = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { archive.gone(loaded.items) }.getOrDefault(emptyList()) }
+        if (rawGone.isEmpty()) return loaded
+        val gone = try { library.applySavedMarks(rawGone) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { rawGone }
         val items = (loaded.items + gone).sortedByDescending { it.lastModifiedMillis ?: Long.MIN_VALUE }
         val sources = loaded.sources + gone.map { it.source }.distinct().filter { it !in loaded.sources }
         return loaded.copy(sources = sources, items = items)
@@ -577,7 +583,15 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { StatusSaveResult.Failed }
                     run.add(item, result)
-                    if (result is StatusSaveResult.Saved) { savedNow = savedNow + (item.uri to ++savesDone); selection = selection - item.uri }
+                    if (result is StatusSaveResult.Saved) {
+                        if (!item.archived && archive?.on == true) {
+                            val archived = try { withContext(kotlinx.coroutines.Dispatchers.IO) { archive.isArchived(item) } }
+                                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { false }
+                            if (archived) try { library.carrySavedMark(item) }
+                                catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
+                        }
+                        savedNow = savedNow + (item.uri to ++savesDone); selection = selection - item.uri
+                    }
                     pending = pending - item.uri
                     progress = progress.first + 1 to progress.second
                 }

@@ -18,7 +18,7 @@ class FakeStatusMedia(private val durations: Boolean = true) : StatusMedia {
 
     override suspend fun thumbnail(item: StatusItem, size: Int): Bitmap {
         thumbnails += item
-        val n = item.uri.lastPathSegment!!.substringAfterLast('-').toInt()
+        val n = item.uri.lastPathSegment!!.substringAfterLast('-').substringBefore('.').toInt()
         val (from, to) = palettes[(n - 1).mod(palettes.size)]
         val bitmap = Bitmap.createBitmap(180, 280, Bitmap.Config.ARGB_8888)
         val paint = Paint().apply { shader = LinearGradient(0f, 0f, 180f, 280f, from.toInt(), to.toInt(), Shader.TileMode.CLAMP) }
@@ -27,7 +27,7 @@ class FakeStatusMedia(private val durations: Boolean = true) : StatusMedia {
     }
 
     override suspend fun durationMillis(item: StatusItem): Long? = if (!item.isVideo || !durations) null else
-        listOf(15_000L, 29_000L, 8_000L, 30_000L, 12_000L)[item.uri.lastPathSegment!!.substringAfterLast('-').toInt() % 5]
+        listOf(15_000L, 29_000L, 8_000L, 30_000L, 12_000L)[item.uri.lastPathSegment!!.substringAfterLast('-').substringBefore('.').toInt() % 5]
 
     override suspend fun appIcon(packageName: String): Bitmap {
         val bitmap = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888)
