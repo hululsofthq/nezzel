@@ -10,6 +10,8 @@
     <string name="playback_channel">Audio playback</string>
     <string name="playback_audio">Audio</string>
     <string name="playback_stop">Stop</string>
+    <string name="playback_previous">Previous</string>
+    <string name="playback_next">Next</string>
     <string name="playback_back_10">Back 10 seconds</string>
     <string name="playback_forward_10">Forward 10 seconds</string>
 </resources>

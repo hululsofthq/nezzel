@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
+import dev.ahmed.savlino.viewer.ViewerItem
 import org.junit.Assert.*
 import org.junit.After
 import org.junit.Test
@@ -13,12 +14,13 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.File
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AudioPlaybackServiceTest {
-    private val controller = Robolectric.buildService(TestAudioService::class.java).create()
+    private val controller by lazy { Robolectric.buildService(TestAudioService::class.java).create() }
     private val service get() = controller.get()
     @After fun cleanup() { controller.destroy() }
     @Test fun recentsDismissalReleasesEvenWhilePlaying() {
@@ -27,6 +29,32 @@ class AudioPlaybackServiceTest {
         service.onTaskRemoved(Intent())
         assertTrue(service.recording.released)
         assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+    @Test fun recentsKeepsPlayingQueueAndSavesItsPositionWhenPaused() = queueTest {
+        service.testEnvironment.foreground.value = true
+        val queue = service.activateQueue()!!
+        service.recording.tracksFor = { audioTracks() }
+        service.addSession(service.playbackSession!!)
+        assertEquals(QueueResult.OK, queue.playAll(listOf(savedAudio(1), savedAudio(2))))
+        shadowOf(Looper.getMainLooper()).idle()
+        service.onTaskRemoved(Intent())
+        assertTrue(service.playbackSession!!.player.isPlaying)
+        service.playbackSession!!.player.pause()
+        shadowOf(Looper.getMainLooper()).idle()
+        service.recording.at(14_000)
+        val entries = queue.state.value.entries
+        service.onTaskRemoved(Intent())
+
+        assertTrue(service.recording.released)
+        assertFalse(shadowOf(service).isStoppedBySelf)
+        checkNotNull(service.pendingStop).join()
+        assertTrue(shadowOf(service).isStoppedBySelf)
+        val files = service.testEnvironment.context.noBackupFilesDir
+        assertEquals(QueueSnapshot(entries, entries.first().id, 14_000),
+            PlaybackQueueStore(File(files, "playback-queue.json")).read())
+        val first = savedAudio(1)
+        val source = ViewerItem(first.uri, false, first.mimeType, isAudio = true, resumePolicy = ResumePolicy.SAVED)
+        assertEquals(14_000L, PlaybackResumeStore(File(files, "playback.json")).position(source, 10, 100_000))
     }
     @Test fun backgroundPauseTimeoutReleasesNotificationAndPlayer() {
         playing(); service.playbackSession!!.player.pause()
@@ -154,7 +182,8 @@ class AudioPlaybackServiceTest {
 class TestAudioService : AudioPlaybackService() {
     internal val recording = RecordingPlayer()
     internal val counts = mutableListOf<String>()
-    override fun createEnvironment() = PlaybackEnvironment(this, PlayerFactory { _, _ -> recording }, usage = object : dev.ahmed.savlino.usage.UsageEvents {
+    internal val testEnvironment by lazy { PlaybackEnvironment(this, PlayerFactory { _, _ -> recording }, usage = object : dev.ahmed.savlino.usage.UsageEvents {
         override fun count(key: String) { counts += key }
-    }, sizeOf = { 10L })
+    }, sizeOf = { 10L }) }
+    override fun createEnvironment() = testEnvironment
 }

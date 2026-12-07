@@ -13,7 +13,7 @@ internal class PrivateAudioPlayer(player: Player, label: String) : ForwardingSim
         val current = super.getState()
         // currentMetadata includes extractor/file tags. Only the app-built item's allowlist is public.
         val source = player.currentMediaItem?.mediaMetadata
-        val safe = source?.let { MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist)
+        val safe = source?.let { MediaMetadata.Builder().setTitle(it.title ?: generic.title).setArtist(it.artist)
             .setArtworkData(it.artworkData, it.artworkDataType).build() } ?: generic
         return current.buildUpon().setPlaylist(current.timeline, current.currentTracks, safe)
             .setPlaylistMetadata(MediaMetadata.EMPTY).setTimedMetadata(Metadata(emptyList())).build()

@@ -2,8 +2,11 @@ package dev.ahmed.savlino.playback
 
 import android.app.Notification
 import android.net.Uri
+import android.os.Bundle
+import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.extractor.metadata.id3.CommentFrame
 import androidx.media3.extractor.metadata.id3.Id3Decoder
 import androidx.media3.session.*
@@ -13,12 +16,55 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PlaybackPrivacyTest {
     private fun controller(pkg: String, uid: Int) = MediaSession.ControllerInfo.createTestOnlyControllerInfo(pkg, uid, 0, 0, 0, false, android.os.Bundle.EMPTY, true)
+    @Test fun aLiveQueueGrantsTransportWithoutExposingThePlaylistToExternalControllers() = queueTest {
+        val serviceController = org.robolectric.Robolectric.buildService(TestAudioService::class.java).create()
+        val service = serviceController.get()
+        try {
+            service.testEnvironment.foreground.value = true
+            service.recording.tracksFor = { audioTracks() }
+            val session = service.playbackSession!!
+            service.addSession(session)
+            shadowOf(Looper.getMainLooper()).idle()
+            val queue = service.activateQueue()!!
+            queue.playAll(listOf(savedAudio(1), savedAudio(2)))
+            val callback = service.sessionCallback!!
+            val external = controller("other.player", 10001)
+            val connection = callback.onConnect(session, external)
+            val commands = connection.availablePlayerCommands
+            assertTrue(commands.contains(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+            assertTrue(commands.contains(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM))
+            assertFalse(commands.contains(Player.COMMAND_GET_TIMELINE))
+            assertFalse(commands.contains(Player.COMMAND_GET_METADATA))
+            assertEquals(setOf(SessionCommand(PlaybackControllerPolicy.STOP, Bundle.EMPTY)), connection.availableSessionCommands.commands)
+            val notification = checkNotNull(session.mediaNotificationControllerInfo)
+            val notificationCommands = callback.onConnect(session, notification).availablePlayerCommands
+            assertTrue(notificationCommands.contains(Player.COMMAND_GET_METADATA))
+            assertTrue(notificationCommands.contains(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+            val owned = MediaController.Builder(service, session.token).buildAsync()
+            shadowOf(Looper.getMainLooper()).idle()
+            try {
+                assertEquals(service.getString(dev.ahmed.savlino.R.string.playback_audio), owned.get().mediaMetadata.title)
+                owned.get().seekToNextMediaItem()
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(queue.state.value.entries[1].id, queue.state.value.currentId)
+            } finally {
+                MediaController.releaseFuture(owned)
+            }
+            val other = MediaItem.fromUri("content://other/file")
+            assertTrue(runCatching { callback.onSetMediaItems(session, external, listOf(other), 0, 123).get() }.isFailure)
+            assertTrue(runCatching { callback.onAddMediaItems(session, external, listOf(other)).get() }.isFailure)
+            assertEquals(listOf(savedAudio(1).uri, savedAudio(2).uri), queue.state.value.entries.map { it.uri })
+        } finally {
+            serviceController.destroy()
+        }
+    }
     @Test fun acceptsAllControllersButReplacementRequiresPackageAndUid() {
         val context = RuntimeEnvironment.getApplication()
         val player = RecordingPlayer()

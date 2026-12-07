@@ -51,6 +51,10 @@ class PlaybackEnvironment(
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
             .setWakeMode(if (audio) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE).build()
+            .apply {
+                if (audio) trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+            }
     },
     val usage: UsageEvents = (context.applicationContext as? NezzelApplication)?.usage ?: UsageEvents.None,
     val now: () -> Long = System::currentTimeMillis,
@@ -88,7 +92,10 @@ class PlaybackEnvironment(
         if (failedOpens.add(openId)) usage.count(dev.ahmed.savlino.usage.UsageKeys.PLAYER_FAILED)
         while (failedOpens.size > 200) failedOpens.remove(failedOpens.first())
     }
-    internal var stopAudio: (() -> Unit)? = null
+    internal val queue by lazy { PlaybackQueue(this) }
+    internal var audioService: AudioPlaybackService? = null
+    internal var legacyConnection: SessionAudioConnection? = null
+    internal var videoOwner: PlaybackCoordinator? = null
     // release() waits on the playback thread while it frees the codec (40-60 ms on a phone): a closed viewer's player is
     // stopped at once (frees the codec, drops audio focus) and released once that's done, off the close frame.
     private val stopped = linkedMapOf<Player, PlaybackCancellation?>()
