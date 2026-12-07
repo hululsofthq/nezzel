@@ -229,3 +229,24 @@ html[data-device^=mac] .plat[data-os=mac] .plat-dev,html[data-device^=windows] .
   .end .wrap>h2,.end .closing-download{animation:end-in linear both;animation-timeline:view();animation-range:cover 0% cover 22%}
   @keyframes end-in{from{transform:translateY(46px)}}
 }}
+
+/* ---- the built-in browser (0.1.7): a real capture of the "Video found" bar over a page; three short points ---- */
+.brw .shot{border-radius:.91% / 1.47%;box-shadow:0 0 0 1px rgb(0 0 0/.14)}
+:root[data-theme=dark] .brw .shot{box-shadow:0 0 0 1px rgb(255 255 255/.12)}
+.brw-pts{display:grid;gap:0}
+.brw-pts li{padding-block:16px;border-block-start:1px solid var(--hair)}
+.brw-pts h3{font:600 18px/1.5 var(--f-body)}
+:root[dir=ltr] .brw-pts h3{word-spacing:normal}
+.brw-pts p{margin-block-start:4px;font-size:16px;color:var(--ink-2);max-inline-size:40ch}
+/* the window on the hero's wallpaper, full width, points in a row under it */
+.brw-desk{padding:clamp(14px,4.4vw,64px) clamp(14px,5.6vw,80px) 0;border-radius:20px;background:var(--wall);overflow:hidden}
+.brw-desk .shot{border-end-start-radius:0;border-end-end-radius:0}
+.brw-pts-row{grid-template-columns:repeat(3,minmax(0,1fr));gap:0 clamp(24px,4vw,56px);margin-block-start:clamp(20px,3vw,32px)}
+.brw-pts-row li{border-block-start:0;padding-block:0}
+@media (max-width:760px){.brw-pts-row{grid-template-columns:minmax(0,1fr)}
+.brw-pts-row li{padding-block:14px;border-block-start:1px solid var(--hair)}
+.brw-pts-row li:first-child{border-block-start:0}}
+@media (prefers-reduced-motion:no-preference){@supports (animation-timeline:view()){
+  .js-io .brw-desk{animation:media-in linear both;animation-timeline:view();animation-range:cover 0% cover 30%}
+  .js-io .brw-desk.rv.pre{opacity:1;filter:none}
+}}
