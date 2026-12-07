@@ -698,6 +698,7 @@
     <string name="viewer_mute">كتم الصوت</string>
     <string name="viewer_unmute">تشغيل الصوت</string>
     <string name="viewer_position">الموضع</string>
+    <string name="viewer_saved_at">حُفظ %1$s</string>
     <string name="library_show_grid">عرض على شكل شبكة</string>
     <string name="library_show_list">عرض على شكل قائمة</string>
     <!-- multi-link: Download all for several pasted or shared links -->

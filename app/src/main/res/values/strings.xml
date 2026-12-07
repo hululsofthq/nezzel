@@ -623,6 +623,7 @@
     <string name="viewer_mute">Mute</string>
     <string name="viewer_unmute">Sound on</string>
     <string name="viewer_position">Position</string>
+    <string name="viewer_saved_at">Saved %1$s</string>
     <string name="library_show_grid">Show as grid</string>
     <string name="library_show_list">Show as list</string>
     <!-- multi-link: Download all for several pasted or shared links -->

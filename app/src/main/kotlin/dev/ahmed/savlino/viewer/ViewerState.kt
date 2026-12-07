@@ -24,25 +24,44 @@ data class ViewerItem(val uri: Uri, val isVideo: Boolean, val mimeType: String, 
     val timeMillis: Long? = null,
     /** False for files only this app can read (kept statuses): no Share or Open with, which other apps couldn't open. */
     val shareable: Boolean = true,
+    /** True in Downloads: [timeMillis] is when the file was saved, and the line says so ("Saved 3 Dec, 9:14 PM"). */
+    val savedTime: Boolean = false,
     val resumePolicy: dev.ahmed.savlino.playback.ResumePolicy = dev.ahmed.savlino.playback.ResumePolicy.SESSION_ONLY)
 
-/** "12 / 300 · 3:42 PM": the position line under the viewer's top bar. Numbers isolated, Latin digits; no time part without [timeMillis]. */
-internal fun positionLine(page: Int, total: Int, timeMillis: Long?, language: String): String {
+/** "12 / 300 · 3:42 PM": the position line under the viewer's top bar. Numbers isolated, Latin digits; [whenText] from [viewerWhen]. */
+internal fun positionLine(page: Int, total: Int, whenText: String?, language: String): String {
     val place = dev.ahmed.savlino.locale.NezzelFormat.isolate(
         "${dev.ahmed.savlino.locale.NezzelFormat.count(page + 1, language)} / ${dev.ahmed.savlino.locale.NezzelFormat.count(total, language)}")
-    if (timeMillis == null) return place
+    if (whenText == null) return place
     // Never LTR-isolated: in an Arabic line the time runs with the line, so "3:42 م" reads in its own order like the section
     // headers (an isolate rendered it backwards); other languages take their first letter's direction.
-    val time = viewerTime(timeMillis, language)
-    return "$place · ${if (language == "ar") time else dev.ahmed.savlino.locale.NezzelFormat.firstStrong(time)}"
+    return "$place · ${if (language == "ar") whenText else dev.ahmed.savlino.locale.NezzelFormat.firstStrong(whenText)}"
 }
 
-private val viewerTimes = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateFormat>()
-internal fun viewerTime(millis: Long, language: String): String =
-    viewerTimes.getOrPut("$language/${android.icu.util.TimeZone.getDefault().id}") {
-        android.icu.text.DateFormat.getInstanceForSkeleton("jmm",
+/**
+ * When a file is from, as short as stays clear: today the time alone, then "Yesterday 9:14 PM", then "3 Dec, 9:14 PM" this
+ * year and "3 Dec 2025" before. A bare time on an old download read as if it were today's.
+ */
+internal fun viewerWhen(millis: Long, nowMillis: Long, language: String, yesterday: String): String {
+    val zone = java.time.ZoneId.systemDefault()
+    val day = java.time.Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+    val today = java.time.Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+    return when {
+        day == today -> viewerTime(millis, language)
+        day == today.minusDays(1) -> "$yesterday ${viewerTime(millis, language)}"
+        day.year == today.year -> viewerFormat("MMMdjmm", millis, language)
+        else -> viewerFormat("yMMMd", millis, language)
+    }
+}
+
+private val viewerFormats = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateFormat>()
+private fun viewerFormat(skeleton: String, millis: Long, language: String): String =
+    viewerFormats.getOrPut("$skeleton/$language/${android.icu.util.TimeZone.getDefault().id}") {
+        android.icu.text.DateFormat.getInstanceForSkeleton(skeleton,
             android.icu.util.ULocale.forLanguageTag(dev.ahmed.savlino.locale.NezzelFormat.numericTag(language)))
     }.let { f -> synchronized(f) { f.format(java.util.Date(millis)) } }
+
+internal fun viewerTime(millis: Long, language: String): String = viewerFormat("jmm", millis, language)
 
 /** A light confirm tick for a completed action in the viewer's bar (Statuses: Save): call the result from the click. */
 @androidx.compose.runtime.Composable

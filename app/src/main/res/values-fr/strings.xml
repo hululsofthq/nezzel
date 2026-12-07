@@ -635,6 +635,7 @@
     <string name="viewer_mute">Couper le son</string>
     <string name="viewer_unmute">Activer le son</string>
     <string name="viewer_position">Position</string>
+    <string name="viewer_saved_at">Enregistré %1$s</string>
     <string name="library_show_grid">Afficher en grille</string>
     <string name="library_show_list">Afficher en liste</string>
     <!-- multi-link: Download all for several pasted or shared links -->

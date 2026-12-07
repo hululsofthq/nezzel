@@ -346,7 +346,7 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
                     }
                 }
                 // Fades with the bar (same visibility); sits over the picture's top edge, so it carries its own shadow.
-                PositionLine(pager.currentPage.coerceIn(0, items.lastIndex), items.size, current.timeMillis, language, host, Modifier.align(Alignment.CenterHorizontally))
+                PositionLine(pager.currentPage.coerceIn(0, items.lastIndex), items.size, current.timeMillis, current.savedTime, language, host, Modifier.align(Alignment.CenterHorizontally))
                 }
             }
         }
@@ -359,10 +359,14 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
 
 /** Its own composable, so a pull or fade that recomposes the screen skips it: the same inputs draw the same line. */
 @Composable
-private fun PositionLine(page: Int, total: Int, timeMillis: Long?, language: String, host: ViewerHostState?, modifier: Modifier) {
+private fun PositionLine(page: Int, total: Int, timeMillis: Long?, saved: Boolean, language: String, host: ViewerHostState?, modifier: Modifier) {
+    val yesterday = androidx.compose.ui.res.stringResource(dev.ahmed.savlino.R.string.saved_yesterday)
+    val savedAt = androidx.compose.ui.res.stringResource(dev.ahmed.savlino.R.string.viewer_saved_at)
     // TalkBack hears only the time: the page itself already says "Image 12 of 300", never the "/" and "·".
-    val spoken = timeMillis?.let { viewerTime(it, language) }
-    androidx.compose.foundation.text.BasicText(positionLine(page, total, timeMillis, language),
+    // "Saved yesterday 9:14 PM": the day word is mid-sentence there (Arabic has no case).
+    val day = if (saved) yesterday.lowercase(java.util.Locale.forLanguageTag(language)) else yesterday
+    val spoken = timeMillis?.let { viewerWhen(it, System.currentTimeMillis(), language, day) }?.let { if (saved) savedAt.format(it) else it }
+    androidx.compose.foundation.text.BasicText(positionLine(page, total, spoken, language),
         modifier.padding(horizontal = Space.l).testTag(POSITION_TAG).semantics { spoken?.let { contentDescription = it } }
             .graphicsLayer { alpha = MiniPlayerLayout.content(host?.progress ?: 0f) }
             .fadesWithSheet(host).fadesWhilePulled(host), style = POSITION_STYLE, maxLines = 1,

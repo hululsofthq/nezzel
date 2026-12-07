@@ -249,11 +249,27 @@ class MediaViewerTest {
     }
 
     @Test fun theArabicTimeKeepsItsOwnOrderBesideThePosition() {
-        val line = positionLine(11, 300, 1_709_653_320_000L, "ar")
+        val line = positionLine(11, 300, viewerTime(1_709_653_320_000L, "ar"), "ar")
         // The place stays left to right; the time runs with the Arabic line, never forced left to right.
         assertTrue(line, line.startsWith("\u206612 / 300\u2069 · "))
         assertFalse(line, line.substringAfter(" · ").contains('\u2066'))
-        assertTrue(positionLine(0, 5, 1_709_653_320_000L, "en").contains(" · \u2068"))
+        assertTrue(positionLine(0, 5, viewerTime(1_709_653_320_000L, "en"), "en").contains(" · \u2068"))
+    }
+
+    @Test fun anOldFileShowsItsDayNotOnlyATime() {
+        val zone = java.time.ZoneId.systemDefault()
+        val now = java.time.LocalDateTime.of(2026, 12, 7, 10, 0).atZone(zone).toInstant().toEpochMilli()
+        fun at(y: Int, m: Int, d: Int) = java.time.LocalDateTime.of(y, m, d, 21, 14).atZone(zone).toInstant().toEpochMilli()
+        val time = viewerTime(at(2026, 12, 7), "en")
+        assertEquals(time, viewerWhen(at(2026, 12, 7), now, "en", "Yesterday"))
+        assertEquals("Yesterday $time", viewerWhen(at(2026, 12, 6), now, "en", "Yesterday"))
+        val thisYear = viewerWhen(at(2026, 12, 3), now, "en", "Yesterday")
+        assertTrue(thisYear, thisYear.contains("Dec") && thisYear.contains('3') && thisYear.contains(time) && !thisYear.contains("2026"))
+        val older = viewerWhen(at(2025, 12, 3), now, "en", "Yesterday")
+        assertTrue(older, older.contains("2025") && !older.contains(time))
+        // Arabic keeps Latin digits and an Arabic month name.
+        val arabic = viewerWhen(at(2026, 12, 3), now, "ar", "أمس")
+        assertTrue(arabic, arabic.contains("ديسمبر") && arabic.contains('3') && arabic.none { it in '٠'..'٩' })
     }
 
     @Test fun closingTwiceDuringTheFadeReportsThePageOnce() {
