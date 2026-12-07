@@ -51,6 +51,12 @@ import dev.ahmed.savlino.viewer.LocalViewerGo
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ScrollState
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -108,6 +114,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
+import dev.ahmed.savlino.LocalDockHidden
 import dev.ahmed.savlino.LocalDockPadding
 import kotlinx.coroutines.launch
 import dev.ahmed.savlino.R
@@ -218,12 +225,20 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
         }
     }
     BackHandler(state.selecting) { state.exitSelect() }
-    if (collectionsOpen) {
+    // Select mode puts Save N where the floating tabs are: they step aside while this tab is shown and selecting.
+    // Read in the effect only, so a tab switch recomposes nothing here.
+    val dockHidden = LocalDockHidden.current
+    LaunchedEffect(state, active, dockHidden) {
+        if (dockHidden == null) return@LaunchedEffect
+        try { snapshotFlow { state.selecting && active.value }.collect { dockHidden.value = it } }
+        finally { dockHidden.value = false }
+    }
+    if (COLLECTIONS_ENABLED && collectionsOpen) {
         BackHandler { collectionsOpen = false }
         CollectionsScreen(collections, language) { collectionsOpen = false }
         return
     }
-    if (adding && state.selecting) AddToCollectionSheet(collections, onPick = { id ->
+    if (COLLECTIONS_ENABLED && adding && state.selecting) AddToCollectionSheet(collections, onPick = { id ->
         adding = false
         state.addToCollection(id, state.selectedItems, collectionsStore) { collections.refresh() }
     }, onDismiss = { adding = false })
@@ -259,11 +274,11 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                 Box(Modifier.consumeWindowInsets(TopAppBarDefaults.windowInsets.only(WindowInsetsSides.Top)).collapsing(barState).clipToBounds()) {
                     pages.SharedAxisContent(AccountDepth, joined = Joined.Bottom) { page ->
                         Crossfade(state.selecting, animationSpec = motionSpec(reduced, tween(150)), label = "statuses_bar") { selecting ->
-                            if (selecting) SelectionBar(state, language) { collections.refresh(); adding = true }
+                            if (selecting) SelectionBar(state, language, if (COLLECTIONS_ENABLED) { { collections.refresh(); adding = true } } else null)
                             else if (ready != null && page != null) AccountBar(state, ready, page, media, language, openCollections)
                             // Decided by the page: the account cards' bar never shows the grid's Select, even while a back swipe peeks at it.
                             else ScreenHeader(stringResource(R.string.statuses_tab)) {
-                                if (ready != null) CollectionsAction(openCollections)
+                                if (COLLECTIONS_ENABLED && ready != null) CollectionsAction(openCollections)
                                 if (ready != null && ready.sources.size <= 1) { SortAction(state); SelectAction(state) }
                             }
                         }
@@ -303,6 +318,12 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
     }
     state.preview?.let { opened -> StatusViewer(state, opened, media, language) }
 }
+
+/**
+ * Collections (the bar's folder, Add to collection in select mode, the collections page) are off for 0.6.0: owner
+ * decision, too basic and the need is unclear. The store and its screens stay for a later release.
+ */
+private const val COLLECTIONS_ENABLED = false
 
 private val AccountDepth: (StatusSource?) -> Int = { if (it == null) 0 else 1 }
 
@@ -413,8 +434,8 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
                        onTop: () -> Unit) {
     val scroll = rememberLazyGridState()
     ScrollOnTabReselect { onTop(); scroll.scrollToItem(0) }
-    // Columns follow the text size: three at 100%, two from about 130%, so Save stays whole in every language.
-    val columns = 104.dp * (1f + (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f) * .6f)
+    // Columns follow the width only: three on a 360dp phone at any text size (the marks on a tile are icons or one short word).
+    val columns = TILE_MIN
     // Sections are cut on the clock of this list; a new scan (every resume) moves "today" along.
     // Time sections only make sense in time order; by length or size the grid is flat.
     val byTime = state.sort == StatusSort.NEWEST
@@ -501,6 +522,9 @@ private fun StatusGrid(state: StatusesState, media: StatusMedia, language: Strin
     }
 }
 
+/** The narrowest tile: three across a 360dp phone. */
+private val TILE_MIN = 104.dp
+
 /** Decode size steps for the tiles' pictures. */
 private const val THUMB_STEP = 32
 
@@ -558,7 +582,7 @@ private fun FilterRows(state: StatusesState, language: String) {
     val reduced = LocalReducedMotion.current
     Column(Modifier.padding(bottom = Space.xs)) {
         val counts = state.counts
-        if (state.showFilters || state.showHideDone || state.showNew) Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
+        if (state.showFilters || state.showHideDone || state.showNew) Row(Modifier.bleedGutter().scrollingRow(rememberScrollState()).padding(horizontal = Space.gutter),
             horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
             // New first: what changed since the last visit is the reason to open the tab, so it never scrolls out of reach.
             if (state.showNew) Chip(state.newOnly, stringResource(R.string.statuses_new), check = true, count = NezzelFormat.count(counts.new, language),
@@ -583,7 +607,7 @@ private fun FilterRows(state: StatusesState, language: String) {
             enter = if (reduced) EnterTransition.None else expandVertically(tween(Motion.STATE, easing = Motion.EaseOut)) + fadeIn(tween(Motion.STATE)),
             exit = if (reduced) ExitTransition.None else shrinkVertically(tween(Motion.STATE, easing = Motion.EaseOut)) + fadeOut(tween(Motion.FADE_OUT))) {
             val seconds = NezzelFormat.count((SHORT_VIDEO_MS / 1000).toInt(), language)
-            Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
+            Row(Modifier.bleedGutter().scrollingRow(rememberScrollState()).padding(horizontal = Space.gutter),
                 horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
                 listOf(VideoFilter.SHORT to stringResource(R.string.statuses_filter_short, seconds),
                     VideoFilter.LONG to stringResource(R.string.statuses_filter_long, seconds),
@@ -597,6 +621,31 @@ private fun FilterRows(state: StatusesState, language: String) {
         }
     }
 }
+
+/**
+ * Scrolls a chip row and fades whichever edge has more chips past it (start and end follow the layout direction), so a
+ * chip cut at the screen edge reads as "more this way". Read in the draw pass only: scrolling recomposes nothing.
+ */
+private fun Modifier.scrollingRow(scroll: ScrollState) = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val fade = ChipFade.toPx().coerceAtMost(size.width / 4)
+        val rtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+        // Visual left and right: scrolling forward reveals the end, which is the left in RTL.
+        val moreAfter = scroll.value < scroll.maxValue
+        val moreBefore = scroll.value > 0
+        val left = if (rtl) moreAfter else moreBefore
+        val right = if (rtl) moreBefore else moreAfter
+        if (left) drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = fade),
+            size = androidx.compose.ui.geometry.Size(fade, size.height), blendMode = BlendMode.DstIn)
+        if (right) drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - fade, endX = size.width),
+            topLeft = androidx.compose.ui.geometry.Offset(size.width - fade, 0f), size = androidx.compose.ui.geometry.Size(fade, size.height),
+            blendMode = BlendMode.DstIn)
+    }
+    .horizontalScroll(scroll)
+
+private val ChipFade = 32.dp
 
 /** While lengths and sound are still being read, a length/sound view says it may grow. Quiet, no count. */
 @Composable
@@ -612,7 +661,7 @@ private fun CheckingLine(modifier: Modifier) {
 /** The first scan: the grid's shape in plain tiles, so the tab never opens blank. No shimmer; it waits quietly. */
 @Composable
 private fun LoadingGrid() {
-    val columns = 104.dp * (1f + (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1f) * .6f)
+    val columns = TILE_MIN
     val description = stringResource(R.string.viewer_loading)
     // A step above the plain container so the shape reads in dark theme too.
     val tile = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -855,27 +904,28 @@ private fun PreviewThumb(item: StatusItem, media: StatusMedia, more: Int?, langu
 @Composable
 private fun AccountBar(state: StatusesState, access: StatusAccess.Ready, source: StatusSource, media: StatusMedia, language: String,
                        onCollections: () -> Unit) {
-    // The dot stays with the app name when the title wraps.
     val title = listOfNotNull(appLabel(source, access, language), accountNumber(source, access, language))
-        .joinToString(stringResource(R.string.separator).replaceFirst(' ', '\u00A0'))
+        .joinToString(stringResource(R.string.separator))
     val summary = state.accounts.firstOrNull { it.source == source }
     val subtitle = summary?.let { listOfNotNull(
         pluralStringResource(R.plurals.statuses_count, it.total, NezzelFormat.count(it.total, language)),
         if (it.newCount > 0) pluralStringResource(R.plurals.statuses_new_n, it.newCount, NezzelFormat.count(it.newCount, language)) else null,
     ).joinToString(stringResource(R.string.separator)) }
-    Row(Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets).heightIn(min = 64.dp).padding(horizontal = Space.xs),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+    // One row at any width and text size: a small app icon, the name (WhatsApp or Business must stay apart) and the count
+    // one line each, the actions as icons.
+    Row(Modifier.fillMaxWidth().windowInsetsPadding(TopAppBarDefaults.windowInsets).heightIn(min = 64.dp).testTag("status-account-bar")
+        .padding(horizontal = Space.xs), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = state::closeAccount, modifier = Modifier.size(48.dp)) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
         }
-        AppIcon(source.packageName, media, 36.dp)
-        Column(Modifier.weight(1f).padding(vertical = Space.s).semantics(mergeDescendants = true) { heading() }) {
-            // Balanced lines when the name wraps, never a lone account number on the second line.
-            Text(title, style = MaterialTheme.typography.titleLarge.copy(lineBreak = LineBreak.Heading),
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Box(Modifier.padding(start = Space.xs, end = Space.s)) { AppIcon(source.packageName, media, 28.dp) }
+        Column(Modifier.weight(1f).padding(end = Space.xs).semantics(mergeDescendants = true) { heading() }) {
+            Text(title, Modifier.testTag("status-account-title"), style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            subtitle?.let { Text(it, Modifier.testTag("status-account-count"), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
-        CollectionsAction(onCollections)
+        if (COLLECTIONS_ENABLED) CollectionsAction(onCollections)
         SortAction(state)
         SelectAction(state)
     }
@@ -914,17 +964,19 @@ private fun SortAction(state: StatusesState) {
     }
 }
 
-/** The visible way into select mode; long press on a tile is the shortcut. Only while something can still be saved. */
+/**
+ * The visible way into select mode; long press on a tile is the shortcut. Only while something can still be saved.
+ * An icon named for TalkBack, like Collections and Sort beside it: a word does not fit a small phone at large text.
+ */
 @Composable
 private fun SelectAction(state: StatusesState) {
     // Under the New chip, Select picks every new status at once (Select new).
     val selectNew = state.newOnly && state.newCount > 0
-    if (state.canSelect) TextButton(onClick = if (selectNew) state::selectNew else state::enterSelect, modifier = Modifier.heightIn(min = 48.dp)) {
-        Text(stringResource(if (selectNew) R.string.statuses_select_new else R.string.statuses_select))
+    if (state.canSelect) IconButton(onClick = if (selectNew) state::selectNew else state::enterSelect, modifier = Modifier.size(48.dp)) {
+        Icon(painterResource(R.drawable.ic_ms_checklist), stringResource(if (selectNew) R.string.statuses_select_new else R.string.statuses_select))
     }
     // Choices that leave nothing hide Select for a moment: its place stays, so Sort doesn't jump to the edge and back.
-    else if (state.filteredEmpty) TextButton(onClick = {}, enabled = false, modifier = Modifier.heightIn(min = 48.dp)
-        .graphicsLayer { alpha = 0f }.clearAndSetSemantics { }) { Text(stringResource(R.string.statuses_select)) }
+    else if (state.filteredEmpty) Spacer(Modifier.size(48.dp))
 }
 
 @Composable
@@ -1030,7 +1082,7 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, language: String, t
             if (selecting && pickable) SelectCircle(selected, Modifier.align(Alignment.TopEnd).padding(Space.xs))
             // Kept by the archive after WhatsApp deleted it: a small word on the top-start corner (never new, so no dot there).
             if (item.archived) TileLabel(Modifier.align(Alignment.TopStart).testTag("status-kept")) {
-                Text(stringResource(R.string.statuses_kept), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                Text(stringResource(R.string.statuses_kept), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // Copies above the duration, so neither reaches the Save corner on a narrow tile.
             if (copies > 1 || duration != null) Column(Modifier.align(Alignment.BottomStart)) {
@@ -1048,7 +1100,7 @@ private fun StatusTile(item: StatusItem, media: StatusMedia, language: String, t
             if (item.saved) TileLabel(Modifier.align(Alignment.BottomEnd).testTag("status-saved")
                 .graphicsLayer { scaleX = pop.value; scaleY = pop.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (rtl) 0f else 1f, 1f) }) {
                 Icon(painterResource(R.drawable.ic_download_done), null, Modifier.size(12.dp))
-                Text(stringResource(R.string.statuses_saved), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                Text(stringResource(R.string.statuses_saved), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         // In select mode the whole tile picks: no second target on it.
@@ -1091,7 +1143,7 @@ private fun SelectCircle(selected: Boolean, modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SelectionBar(state: StatusesState, language: String, onAddToCollection: () -> Unit) {
+private fun SelectionBar(state: StatusesState, language: String, onAddToCollection: (() -> Unit)?) {
     // Picked ones that are copying now still count as picked.
     val count = state.selection.size
     Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
@@ -1107,7 +1159,7 @@ private fun SelectionBar(state: StatusesState, language: String, onAddToCollecti
             } else if (state.canSelect) TextButton(onClick = state::selectAll, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.statuses_select_all))
             }
-            IconButton(onClick = onAddToCollection, enabled = state.selectedItems.isNotEmpty(), modifier = Modifier.size(48.dp)) {
+            if (onAddToCollection != null) IconButton(onClick = onAddToCollection, enabled = state.selectedItems.isNotEmpty(), modifier = Modifier.size(48.dp)) {
                 Icon(painterResource(R.drawable.ic_ms_folder), stringResource(R.string.collections_add_title))
             }
         }
@@ -1123,7 +1175,14 @@ private fun SaveBar(state: StatusesState, language: String) {
         try { selected.fold(0L) { total, item -> Math.addExact(total, checkNotNull(item.sizeBytes)) } }
         catch (_: ArithmeticException) { null }
     } else null
-    Surface(color = MaterialTheme.colorScheme.surface) {
+    // The floating tabs step aside in select mode: the bar keeps clear of the system navigation the tabs covered.
+    val nav = WindowInsets.navigationBars
+    val dock = LocalDockPadding.current
+    Surface(Modifier.layout { measurable, constraints ->
+        val extra = (nav.getBottom(this) - dock.calculateBottomPadding().roundToPx()).coerceAtLeast(0)
+        val placeable = measurable.measure(constraints.offset(vertical = -extra))
+        layout(placeable.width, placeable.height + extra) { placeable.place(0, 0) }
+    }, color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.fillMaxWidth().padding(horizontal = Space.gutter, vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             val (done, total) = state.progress
             if (state.saving && total > 0) {

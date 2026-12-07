@@ -16,6 +16,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import dev.ahmed.savlino.downloads.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -406,14 +410,26 @@ internal fun NavigationScaffold(route: String, jobs: () -> List<DownloadProgress
     // Protect both physical edges (cutout or three-button navigation, including reverse landscape).
     // Consume once for the row so nested Scaffolds do not apply these horizontal insets again.
     val sideInsets = if (rail) Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)) else Modifier
+    // A tab may ask for the floating tabs to step aside (Statuses select mode puts Save N there). Read in an effect and
+    // the layout pass only: a tab switch recomposes nothing more.
+    val dockHidden = remember { mutableStateOf(false) }
+    val dockShown = remember { androidx.compose.animation.core.Animatable(1f) }
+    val reduced = LocalReducedMotion.current
+    LaunchedEffect(dockHidden, reduced) {
+        snapshotFlow { dockHidden.value }.collect { hidden ->
+            val target = if (hidden) 0f else 1f
+            if (reduced) dockShown.snapTo(target) else dockShown.animateTo(target, tween(Motion.STATE, easing = Motion.EaseOut))
+        }
+    }
+    val dockSlot = remember(dockShown) { Modifier.dockReveal { dockShown.value } }
     Row(Modifier.fillMaxSize().then(sideInsets)) {
         if (rail) navigation(route, badges, onNavigate, onReselect)
         Scaffold(modifier = Modifier.weight(1f).fillMaxHeight(), contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            bottomBar = { if (!rail) navigation(route, badges, onNavigate, onReselect)
+            bottomBar = { if (!rail) Box(dockSlot) { navigation(route, badges, onNavigate, onReselect) }
                 else dev.ahmed.savlino.viewer.MiniPlayerSlot(Modifier.navigationBarsPadding().padding(horizontal = Space.m)) },
             snackbarHost = snackbarHost) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-                CompositionLocalProvider(LocalDockPadding provides padding) { content() }
+                CompositionLocalProvider(LocalDockPadding provides padding, LocalDockHidden provides dockHidden) { content() }
             }
         }
     }
@@ -421,6 +437,17 @@ internal fun NavigationScaffold(route: String, jobs: () -> List<DownloadProgress
 
 /** The tab bar's room under a tab's content; a list may draw on beneath the floating bar, padded by its bottom. */
 val LocalDockPadding = androidx.compose.runtime.compositionLocalOf<PaddingValues> { PaddingValues(0.dp) }
+
+/** Set true by the shown tab to slide the floating tabs away (select mode); the tab sets it back when done. */
+val LocalDockHidden = androidx.compose.runtime.staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
+/** Shows [shown] of the tabs' height, sliding them down; fully hidden, they are not placed (no touch, no TalkBack). */
+private fun Modifier.dockReveal(shown: () -> Float) = clipToBounds().layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    val fraction = shown().coerceIn(0f, 1f)
+    val height = (placeable.height * fraction).roundToInt()
+    layout(placeable.width, height) { if (height > 0) placeable.place(0, 0) }
+}
 
 /** Every tab, composed ahead of its first visit once the app is fully drawn and idle. */
 private val PrewarmTabs = TopLevelDestinations.map { it.route }
