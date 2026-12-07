@@ -43,4 +43,6 @@ While Settings → Advanced → Help improve Nezzel is on:
 
 Turn it off and nothing is sent; anything not yet sent is deleted. One exception: if Nezzel refuses a site as an adult site and you tap "Not an adult site? Let us know", that one link is sent to Nezzel so we can check it, even with Help improve Nezzel off.
 
+When you send an idea from Settings → Suggest an idea, it reaches us without your name, with the choices you tapped, your text (links removed), the site name if you picked one, and the app version, app language, Android version and phone brand. It is sent only when you tap Send, even with Help improve Nezzel off. Your IP address is not stored.
+
 The website (nezzel.hululsoft.mr) counts visits anonymously: which parts of the page were seen and which buttons were tapped, as daily totals, with no cookies and no IP address. It also uses Cloudflare Web Analytics, which counts page views without cookies.
