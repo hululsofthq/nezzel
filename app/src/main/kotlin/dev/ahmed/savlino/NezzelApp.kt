@@ -76,6 +76,8 @@ fun NezzelApp(
     val lastTab = remember { arrayOf(Snapshot.withoutReadObservation { updateBack.value }) }
     val onReselect = remember(reselections) { { destination: String -> reselections.reselect(destination) } }
     val onNavigate = remember(links) { { destination: String -> links.navigate(destination) } }
+    // Derived: a tab switch never changes it, so the app body below never re-runs (nor re-creates the tabs' content).
+    val atAppUpdate by remember(links) { derivedStateOf { links.destination == "AppUpdate" } }
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val shareLinks = remember(links.downloads) {
@@ -336,17 +338,15 @@ fun NezzelApp(
         androidx.activity.compose.ReportDrawnWhen { library.load !is LibraryLoadState.Loading }
         val showOptions = !links.hasPendingShare && links.optionsState != OptionsState.Hidden
         if (updates != null) AppUpdateSheets(updates, updateState, links, language, notificationRationaleShowing)
-        val appUpdate = links.destination == "AppUpdate" && updates != null
+        val appUpdate = atAppUpdate && updates != null
         val moreFormats = links.moreFormats && !links.hasPendingShare
         // A full page in front keeps the tabs composed behind it, off-window and inert: coming back composes nothing again.
         val searching = links.search.visible && !links.hasPendingShare
         val covered = appUpdate || moreFormats || searching
-        val tab = lastTab.also { if (links.destination in PrewarmTabs) it[0] = links.destination }[0]
         Box(Modifier.fillMaxSize().then(if (covered) OffWindow else Modifier)) {
-            NavigationScaffold(tab, liveJobs, language, onNavigate, onReselect = onReselect,
+            AppTabs(links, lastTab, liveJobs, language, onNavigate, onReselect,
                 snackbarHost = { if (!showOptions && !covered) AppSnackbars(snackbar, listen) },
-                updateAvailable = updateState.badge(BuildConfig.VERSION_CODE.toLong())) {
-                TabContent(tab, reselections, tabStateHolder, PrewarmTabs, covered) { route ->
+                updateAvailable = updateState.badge(BuildConfig.VERSION_CODE.toLong()), reselections, tabStateHolder, covered) { route ->
                     CompositionLocalProvider(LocalLinkCopy provides linkCopy, dev.ahmed.savlino.downloads.LocalBetterQuality provides betterQuality,
                         dev.ahmed.savlino.downloads.LocalFailedQuality provides failedQuality) { when (route) {
                         "Settings" -> SettingsScreen(links, language, theme, wallpaper, suggestions,
@@ -370,7 +370,6 @@ fun NezzelApp(
                             links.navigate("Downloads")
                         }
                     } }
-                }
             }
         }
         if (appUpdate && updates != null) {
@@ -459,6 +458,19 @@ private class ListenClosedPrefs(context: android.content.Context) : dev.ahmed.sa
     private val prefs = context.getSharedPreferences("listen", android.content.Context.MODE_PRIVATE)
     override fun read() = prefs.getBoolean("closed", false)
     override fun write(closed: Boolean) { prefs.edit().putBoolean("closed", closed).apply() }
+}
+
+/** Its own scope reads the destination: a tab switch re-runs this, not the app body, so the screens' content is not re-created. */
+@Composable
+private fun AppTabs(links: LinkViewModel, lastTab: Array<String>, jobs: () -> List<DownloadProgress>, language: String,
+                    onNavigate: (String) -> Unit, onReselect: (String) -> Unit, snackbarHost: @Composable () -> Unit,
+                    updateAvailable: Boolean, reselections: TabReselections,
+                    stateHolder: androidx.compose.runtime.saveable.SaveableStateHolder, covered: Boolean,
+                    screens: @Composable (String) -> Unit) {
+    val tab = lastTab.also { if (links.destination in PrewarmTabs) it[0] = links.destination }[0]
+    NavigationScaffold(tab, jobs, language, onNavigate, onReselect = onReselect, snackbarHost = snackbarHost, updateAvailable = updateAvailable) {
+        TabContent(tab, reselections, stateHolder, PrewarmTabs, covered, screens)
+    }
 }
 
 /** Its own scope: a tab switch recomposes these lines, not the whole app body. */

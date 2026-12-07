@@ -84,9 +84,9 @@ class TabSwitchCostTest {
     }
 
     private companion object {
-        // 85 measured 85 in a fresh worktree and 86 in the main checkout on the same commit (2026-12-07):
-        // the count sits on the line. One scope of headroom; a real regression adds far more.
-        const val TAP_BUDGET = 86
+        // 82-86 until the app body stopped re-creating the tabs' content and unchanged tabs skipped (2026-12-07): now 62-67.
+        // One scope of headroom over the worst tab; a real regression adds far more.
+        const val TAP_BUDGET = 68
         val SCREEN_ROOTS = setOf("NezzelAppKt.HomeScreen", "DownloadsScreenKt.DownloadsScreen", "StatusesScreenKt.StatusesScreen",
             "SettingsScreenKt.SettingsScreen")
         // Owners inside a screen's body; NezzelApp's own lambdas stay out (they hand the tab its destination).

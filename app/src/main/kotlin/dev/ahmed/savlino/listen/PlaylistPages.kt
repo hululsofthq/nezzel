@@ -109,8 +109,9 @@ private fun PlaylistList(all: List<Playlist>?, language: String, onOpen: (String
                 }
             }
             else -> LazyColumn(Modifier.fillMaxSize().widthIn(max = 720.dp).testTag(PLAYLIST_PAGE_TAG), contentPadding = PaddingValues(bottom = Space.xxl)) {
-                item("new") { NewPlaylistRow(64.dp) { naming = true } }
-                items(all, key = { it.id }) { playlist ->
+                // Typed: a scrolled-off "new" row's slot is never reused for a playlist row (or the other way).
+                item("new", "new") { NewPlaylistRow(64.dp) { naming = true } }
+                items(all, key = { it.id }, contentType = { "playlist" }) { playlist ->
                     val meta = playlistMeta(playlist, language)
                     val openLabel = stringResource(R.string.pls_open, playlist.name)
                     Row(Modifier.fillMaxWidth().heightIn(min = 80.dp).clickable(onClickLabel = openLabel, role = Role.Button) { onOpen(playlist.id) }
