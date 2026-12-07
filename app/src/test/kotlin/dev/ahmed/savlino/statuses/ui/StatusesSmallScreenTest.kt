@@ -20,6 +20,7 @@ import dev.ahmed.savlino.statuses.FakeStatusLibrary.Companion.ready
 import dev.ahmed.savlino.ui.theme.NezzelTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -64,6 +65,13 @@ class StatusesSmallScreenTest {
         return layouts.single().lineCount
     }
 
+    private fun cut(tag: String): Boolean {
+        val node = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+        return layouts.single().let { it.isLineEllipsized(0) || it.hasVisualOverflow }
+    }
+
     private fun openAccount(label: String) {
         // "WhatsApp" is also the start of "WhatsApp Business": the card whose description starts with the label.
         compose.onNode(SemanticsMatcher("card $label") { node ->
@@ -76,6 +84,7 @@ class StatusesSmallScreenTest {
     private fun assertOneRowBar() {
         assertEquals("name on one line", 1, lines("status-account-title"))
         assertEquals("count on one line", 1, lines("status-account-count"))
+        assertFalse("the app name is never cut (\"WhatsApp Busi…\")", cut("status-account-title"))
         // The row: back, name, Collections, Sort and Select all within one 64dp bar.
         val back = compose.onNodeWithContentDescription(activity.getString(R.string.back)).fetchSemanticsNode().boundsInRoot
         val select = compose.onNode(hasContentDescription(activity.getString(R.string.statuses_select)) and hasClickAction())

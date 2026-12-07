@@ -89,6 +89,7 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -920,8 +921,10 @@ private fun AccountBar(state: StatusesState, access: StatusAccess.Ready, source:
         }
         Box(Modifier.padding(start = Space.xs, end = Space.s)) { AppIcon(source.packageName, media, 28.dp) }
         Column(Modifier.weight(1f).padding(end = Space.xs).semantics(mergeDescendants = true) { heading() }) {
+            // Shrinks a few steps before it cuts: "WhatsApp Business" at 360dp and large text kept only "WhatsApp Busi…".
             Text(title, Modifier.testTag("status-account-title"), style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = MaterialTheme.typography.titleMedium.fontSize))
             subtitle?.let { Text(it, Modifier.testTag("status-account-count"), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
@@ -1152,7 +1155,9 @@ private fun SelectionBar(state: StatusesState, language: String, onAddToCollecti
             IconButton(onClick = state::exitSelect, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.Close, stringResource(R.string.saved_selection_close)) }
             Text(pluralStringResource(R.plurals.statuses_selected, count, NezzelFormat.count(count, language)),
                 Modifier.weight(1f).padding(vertical = Space.s).semantics { heading(); liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                // French "3 sélectionnées" beside "Tout sélectionner" was seen cut to "3 séle…" on a phone: shrink before cutting.
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 14.sp, maxFontSize = MaterialTheme.typography.titleLarge.fontSize))
             // Select all covers what is shown here: this account and filter, not saved yet.
             if (state.allSelected) TextButton(onClick = state::clearSelection, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.statuses_clear_selection))
