@@ -444,6 +444,9 @@ private fun rememberPlaylists(listen: dev.ahmed.savlino.listen.ListenState, lang
                 is dev.ahmed.savlino.listen.PlaylistMessage.RemovedFrom -> context.getString(R.string.pls_removed_from, name(message.name))
                 is dev.ahmed.savlino.listen.PlaylistMessage.RemovedFromMany ->
                     context.resources.getQuantityString(R.plurals.pls_removed_from_many, message.count, count(message.count))
+                is dev.ahmed.savlino.listen.PlaylistMessage.SavedButFull -> message.saved.singleOrNull()
+                    ?.let { context.getString(R.string.pls_saved_but_full, name(it), name(message.full)) }
+                    ?: context.resources.getQuantityString(R.plurals.pls_saved_many_but_full, message.saved.size, count(message.saved.size), name(message.full))
                 dev.ahmed.savlino.listen.PlaylistMessage.Full -> context.getString(R.string.pls_full, count(500))
                 dev.ahmed.savlino.listen.PlaylistMessage.Failed -> context.getString(R.string.pls_failed)
             }

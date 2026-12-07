@@ -53,4 +53,14 @@
     <string name="pls_remove">إزالة من القائمة</string>
     <string name="pls_more">خيارات أخرى</string>
     <string name="pls_open">افتح %1$s</string>
+    <string name="pls_pick_none">ليست لديك قوائم بعد</string>
+    <string name="pls_saved_but_full">حُفظ في «%1$s»، لكن «%2$s» ممتلئة</string>
+    <plurals name="pls_saved_many_but_full">
+        <item quantity="zero">لم يُحفظ، «%2$s» ممتلئة</item>
+        <item quantity="one">حُفظ في قائمة واحدة، لكن «%2$s» ممتلئة</item>
+        <item quantity="two">حُفظ في قائمتين، لكن «%2$s» ممتلئة</item>
+        <item quantity="few">حُفظ في %1$s قوائم، لكن «%2$s» ممتلئة</item>
+        <item quantity="many">حُفظ في %1$s قائمة، لكن «%2$s» ممتلئة</item>
+        <item quantity="other">حُفظ في %1$s قائمة، لكن «%2$s» ممتلئة</item>
+    </plurals>
 </resources>

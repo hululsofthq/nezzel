@@ -108,7 +108,7 @@ class ListenState(
         if (edit.result == QueueResult.OK) show(ListenMessage.CLEARED) { queue.restore(edit) }
     }
 
-    fun move(id: QueueEntryId, before: QueueEntryId?) = scope.launch { queue.move(id, before) }
+    fun move(id: QueueEntryId, before: QueueEntryId?, done: (Boolean) -> Unit = {}) = scope.launch { done(queue.move(id, before) == QueueResult.OK) }
 
     fun toggle() = scope.launch {
         if (queue.state.value.playWhenReady) queue.pause()

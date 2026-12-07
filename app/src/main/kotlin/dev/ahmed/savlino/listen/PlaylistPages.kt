@@ -179,7 +179,7 @@ private fun PlaylistDetail(playlists: PlaylistsState, playlist: Playlist, langua
                     horizontalArrangement = Arrangement.spacedBy(Space.l)) {
                     PlaylistCover(playlist, 112.dp, 16.dp)
                     Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                        Text(playlist.name, Modifier.fillMaxWidth(), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        Text(playlist.name, Modifier.fillMaxWidth().padding(end = Space.s), maxLines = 3, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.headlineSmall.copy(textDirection = titleDirection(playlist.name), textAlign = TextAlign.Start))
                         Text(playlistMeta(playlist, language), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -199,7 +199,7 @@ private fun PlaylistDetail(playlists: PlaylistsState, playlist: Playlist, langua
                 val held = reorder.dragging == entry.id
                 PlaylistRow(playlists, playlist, entry, held, reorder, { entries }, listen,
                     if (held) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = tween(100), placementSpec = rowSpec)) {
-                    playlists.play(playlist.id, shuffle = false, start = entries.indexOfFirst { it.id == entry.id }, open = true)
+                    playlists.play(playlist.id, shuffle = false, from = entry.id, open = true)
                 }
             }
         }
@@ -208,8 +208,8 @@ private fun PlaylistDetail(playlists: PlaylistsState, playlist: Playlist, langua
         renaming = false
         playlists.rename(playlist.id, name)
     }
-    if (deleting) AlertDialog({ deleting = false },
-        title = { Text(stringResource(R.string.pls_delete_title, NezzelFormat.isolate(playlist.name)), maxLines = 3, overflow = TextOverflow.Ellipsis) },
+    if (deleting) AlertDialog({ deleting = false }, modifier = Modifier.widthIn(max = 312.dp),
+        title = { Text(stringResource(R.string.pls_delete_title, NezzelFormat.isolate(playlist.name)), maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = { Text(stringResource(R.string.pls_delete_body)) },
         confirmButton = { TextButton({ deleting = false; playlists.delete(playlist.id); onBack() }) {
             Text(stringResource(R.string.pls_delete_confirm), color = MaterialTheme.colorScheme.error)
@@ -232,7 +232,7 @@ private fun PlaylistRow(playlists: PlaylistsState, playlist: Playlist, entry: Qu
         CustomAccessibilityAction(addLabel) { listen.addToQueue(item); true })
     val current by rememberUpdatedState(playlist)
     ReorderRow(entry, held, reorder, entries, onTap = onTap, onRemove = { playlists.remove(current, entry) },
-        onMove = { id, before -> playlists.move(current.id, entries().map { it.id }, id, before) },
+        onMove = { id, before, done -> playlists.move(current.id, id, before, done) },
         removeLabel = stringResource(R.string.pls_remove), meta = duration?.let(NezzelFormat::durationMillis), modifier = modifier,
         actions = actions) {
         Box {

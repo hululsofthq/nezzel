@@ -240,13 +240,22 @@ internal class QueueReorder(private val list: LazyListState, private val haptics
     }
 
     private var synced: List<QueueEntry> = emptyList()
-    /** The list as it was at a drop: kept out until the saved move comes back, so the row never jumps back for a frame. */
+    /** Drops still being saved: the list keeps the order on screen until they all answer. */
+    private var pending = 0
+    /** The saved list from before the last drop: kept out until the move comes back, so no row jumps back for a frame. */
     private var stale: List<QueueEntry>? = null
 
     fun sync(entries: List<QueueEntry>) {
         synced = entries
-        if (dragging != null || entries == stale) return
+        if (dragging != null || pending > 0 || entries == stale) return
         stale = null; order = entries
+    }
+
+    /** A drop's move answered: on failure the list goes back to what is saved; on success it waits for the saved order. */
+    fun settled(moved: Boolean) {
+        pending = (pending - 1).coerceAtLeast(0)
+        if (pending > 0 || dragging != null) return
+        if (!moved || synced.map { it.id } == order.map { it.id }) { stale = null; order = synced } else stale = synced
     }
 
     fun start(id: String) {
@@ -289,7 +298,7 @@ internal class QueueReorder(private val list: LazyListState, private val haptics
         val now = order.indexOfFirst { it.id == id }
         val result = if (now != startIndex && now >= 0) id to dropAnchor(order, now) { it.id } else null
         haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-        if (result != null) stale = synced
+        if (result != null) pending++
         dragging = null; delta = 0f
         return result
     }
@@ -392,7 +401,7 @@ private fun QueueRow(entry: QueueEntry, current: Boolean, played: Boolean, held:
     val duration = remember(entry.uri, library) { library.find(entry.uri)?.durationMillis?.takeIf { it > 0 } }
     val nowLabel = stringResource(R.string.listen_now)
     ReorderRow(entry, held, reorder, entries, onTap = { listen.jumpTo(entry.id) }, onRemove = { listen.remove(entry) },
-        onMove = { id, before -> listen.move(id, before) }, removeLabel = stringResource(R.string.listen_remove),
+        onMove = { id, before, done -> listen.move(id, before, done) }, removeLabel = stringResource(R.string.listen_remove),
         meta = listOfNotNull(nowLabel.takeIf { current }, duration?.let(NezzelFormat::durationMillis)).joinToString(" · ").ifEmpty { null },
         dim = played, highlighted = current, stateLabel = nowLabel.takeIf { current }, handle = !current, modifier = modifier) {
         // The playing row shows the equalizer where the others have their handle (it still lifts on a long press).
@@ -411,7 +420,7 @@ private fun QueueRow(entry: QueueEntry, current: Boolean, played: Boolean, held:
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ReorderRow(entry: QueueEntry, held: Boolean, reorder: QueueReorder, entries: () -> List<QueueEntry>,
-                        onTap: () -> Unit, onRemove: () -> Unit, onMove: (QueueEntryId, QueueEntryId?) -> Unit, removeLabel: String,
+                        onTap: () -> Unit, onRemove: () -> Unit, onMove: (QueueEntryId, QueueEntryId?, (Boolean) -> Unit) -> Unit, removeLabel: String,
                         meta: String?, modifier: Modifier = Modifier, dim: Boolean = false, highlighted: Boolean = false,
                         stateLabel: String? = null, actions: List<CustomAccessibilityAction> = emptyList(), handle: Boolean = true,
                         trailing: @Composable RowScope.() -> Unit = {}) {
@@ -419,7 +428,9 @@ internal fun ReorderRow(entry: QueueEntry, held: Boolean, reorder: QueueReorder,
     val haptics = LocalHapticFeedback.current
     val reduced = LocalReducedMotion.current
     val remove by rememberUpdatedState(onRemove)
-    val move by rememberUpdatedState(onMove)
+    val send by rememberUpdatedState(onMove)
+    // Every move (a drop or a TalkBack step) answers, so the list goes back to the saved order if it failed.
+    fun move(id: QueueEntryId, before: QueueEntryId?) = send(id, before) { reorder.settled(it) }
     // Toward end removes (mirrored in Arabic: the dismiss state follows the layout direction).
     val swipe = rememberSwipeToDismissBoxState(positionalThreshold = { it * ListenMotion.REMOVE_SHARE })
     LaunchedEffect(swipe) {
@@ -435,7 +446,8 @@ internal fun ReorderRow(entry: QueueEntry, held: Boolean, reorder: QueueReorder,
     val dragLabel = stringResource(R.string.listen_drag)
     fun step(up: Boolean): Boolean {
         val step = stepMove(entries().map { it.id }, entry.id, up)
-        if (step is StepMove.Before) move(entry.id, step.anchor)
+        // A step leaves the list as saved (nothing moves on screen first), so its answer needs no reconciling.
+        if (step is StepMove.Before) send(entry.id, step.anchor) {}
         return step is StepMove.Before
     }
     SwipeToDismissBox(swipe, modifier = modifier.graphicsLayer {

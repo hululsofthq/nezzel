@@ -41,4 +41,10 @@
     <string name="pls_remove">Remove from playlist</string>
     <string name="pls_more">More options</string>
     <string name="pls_open">Open %1$s</string>
+    <string name="pls_pick_none">You don\'t have any playlists yet</string>
+    <string name="pls_saved_but_full">Saved to %1$s. %2$s is full</string>
+    <plurals name="pls_saved_many_but_full">
+        <item quantity="one">Saved to %1$s playlist. %2$s is full</item>
+        <item quantity="other">Saved to %1$s playlists. %2$s is full</item>
+    </plurals>
 </resources>

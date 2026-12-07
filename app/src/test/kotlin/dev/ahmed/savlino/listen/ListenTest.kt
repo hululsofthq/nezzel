@@ -106,8 +106,68 @@ class ListenTest {
         pick.toggle(id)
         playlists.done(pick).join(); runCurrent()
         assertEquals("Full", listen.message())
+        // Change stays, so another playlist can be picked.
+        assertEquals("Change", listen.snackbar.currentSnackbarData?.visuals?.actionLabel)
         assertTrue(store.membership(files.last()).isEmpty())
         assertEquals(500, store.observeAll().first().single().entries.size)
+
+        // One full and one not: the file goes where it fits, and the message names both.
+        val road = store.create("Road")
+        playlists.pick(files.last()).join()
+        playlists.picking!!.run { toggle(id); toggle(road) }
+        playlists.done(playlists.picking!!).join(); runCurrent()
+        assertEquals(setOf(road), store.membership(files.last()))
+        assertEquals("SavedButFull(saved=[Road], full=Everything)", listen.message())
+        assertEquals("Change", listen.snackbar.currentSnackbarData?.visuals?.actionLabel)
+    }
+
+    @Test fun aNewPlaylistIsMadeOnlyOnDone() = runTest {
+        val audio = savedAudio(1)
+        val (store, playlists, listen) = playlists(MutableStateFlow(listOf(audio)))
+        playlists.pick(audio).join()
+        playlists.picking!!.name(" Car ")
+        // Closed without Done: no empty playlist left behind.
+        playlists.dismiss()
+        assertTrue(store.observeAll().first().isEmpty())
+
+        playlists.pick(audio).join()
+        val pick = playlists.picking!!
+        pick.name("Car"); pick.name("Gym"); pick.drop("Gym")
+        playlists.done(pick).join(); runCurrent()
+        val made = store.observeAll().first()
+        assertEquals(listOf("Car"), made.map { it.name })
+        assertEquals(setOf(made.single().id), store.membership(audio))
+        assertEquals("SavedTo(name=Car)", listen.message())
+    }
+
+    @Test fun quickDropsMoveByTheOrderOnScreenAndAFailedMoveAnswersFalse() = runTest {
+        val files = (1..4).map(::savedAudio)
+        val (store, playlists, _) = playlists(MutableStateFlow(files))
+        val id = store.create("Road")
+        store.add(id, files)
+        val e = store.observeAll().first().single().entries
+        // Two drops before the first is saved: first to before the last, then the last to the top of what the screen shows.
+        val first = playlists.move(id, e[0].id, e[3].id)
+        val second = playlists.move(id, e[3].id, e[1].id)
+        first.join(); second.join()
+        assertEquals(listOf(e[3], e[1], e[2], e[0]), store.observeAll().first().single().entries)
+        var answer: Boolean? = null
+        playlists.move(id, "gone", e[1].id) { answer = it }.join()
+        assertEquals(false, answer)
+    }
+
+    @Test fun aTapOnAPlaylistRowPlaysThatFileById() = runTest {
+        val files = (1..4).map(::savedAudio)
+        val queue = FakeQueue()
+        val (store, playlists, _) = playlists(MutableStateFlow(files), queue)
+        val id = store.create("Road")
+        store.add(id, files)
+        val e = store.observeAll().first().single().entries
+        store.move(id, 0, 3)
+        playlists.play(id, shuffle = false, from = e[0].id).join(); runCurrent()
+        val state = queue.state.value
+        assertEquals(e[0].uri, state.entries.first { it.id == state.currentId }.uri)
+        assertEquals(listOf(2, 3, 4, 1).map { savedAudio(it).uri }, queue.uris())
     }
 
     @Test fun removingFromAPlaylistUndoesBackIntoTheSameSlot() = runTest {
@@ -123,7 +183,7 @@ class ListenTest {
         until { store.observeAll().first().single().entries.size == 4 }
         assertEquals(before.entries, store.observeAll().first().single().entries)
         // A drop moves by the list as shown: the first file put before the last one.
-        playlists.move(id, before.entries.map { it.id }, before.entries[0].id, before.entries[3].id).join()
+        playlists.move(id, before.entries[0].id, before.entries[3].id).join()
         assertEquals(listOf(1, 2, 0, 3).map { before.entries[it] }, store.observeAll().first().single().entries)
     }
 

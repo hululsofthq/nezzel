@@ -273,7 +273,11 @@ fun DownloadsScreen(
         if (listen != null && item.kind == SavedMediaKind.AUDIO) listen.playAll(audioInView, false, audioInView.indexOf(item), open = true)
         else open(item)
     }
-    val lead = listOf(libraryLoad !is LibraryLoadState.Ready, offer.card && !selecting && !search, filters.isNotEmpty(), playAll).count { it }
+    // With no audio saved there is no Audio filter: playlists (of videos) stay reachable from All and Videos.
+    val hasPlaylists = dev.ahmed.savlino.listen.LocalPlaylists.current?.all?.collectAsState()?.value?.isNotEmpty() == true
+    val playlistsAlone = listen != null && hasPlaylists && !selecting && !search && saved.none { it.kind == SavedMediaKind.AUDIO } &&
+        (effectiveFilter == MediaFilter.ALL || effectiveFilter == MediaFilter.VIDEO)
+    val lead = listOf(libraryLoad !is LibraryLoadState.Ready, offer.card && !selecting && !search, filters.isNotEmpty(), playAll || playlistsAlone).count { it }
     val currentGroups by rememberUpdatedState(groups)
     val currentGrid by rememberUpdatedState(view.grid)
     val currentLead by rememberUpdatedState(lead)
@@ -429,6 +433,8 @@ fun DownloadsScreen(
                             // The way into the playlists: one row, under Play all (one list item, so the row count above stays).
                             if (!search) dev.ahmed.savlino.listen.PlaylistsEntry(language) { playlistsPage = "" }
                         }
+                    } else if (playlistsAlone) item(key = "playlists-entry", contentType = "play-all") {
+                        dev.ahmed.savlino.listen.PlaylistsEntry(language) { playlistsPage = "" }
                     }
                     if (filtered.isEmpty()) item(key = "no-matches") {
                         Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {

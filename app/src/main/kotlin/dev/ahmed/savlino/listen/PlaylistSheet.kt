@@ -75,9 +75,10 @@ internal fun PlaylistPickHost(language: String) {
             scope.launch { sheet.hide() }.invokeOnCompletion { playlists.done(pick) }
         }
     }
-    if (naming) PlaylistNameDialog(R.string.pls_new, R.string.pls_create, "", { naming = false }) { name ->
+    // A new playlist is only named here; it is made on Done, so closing the sheet leaves nothing behind.
+    if (naming) PlaylistNameDialog(R.string.pls_new, R.string.pls_create, "", { naming = false }, also = pick.fresh) { name ->
         naming = false
-        playlists.create(pick, name)
+        pick.name(name)
     }
 }
 
@@ -93,7 +94,10 @@ internal fun PlaylistPickContent(pick: PlaylistPick, all: List<Playlist>?, langu
         }
         when {
             all == null -> Spacer(Modifier.height(120.dp))
-            all.isEmpty() -> Box(Modifier.fillMaxWidth().padding(vertical = Space.xxl), contentAlignment = Alignment.Center) {
+            all.isEmpty() && pick.fresh.isEmpty() -> Column(Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.xl),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space.l)) {
+                Text(stringResource(R.string.pls_pick_none), style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FilledTonalButton(onNew, Modifier.heightIn(min = 48.dp), contentPadding = ButtonDefaults.ButtonWithIconContentPadding) {
                     Icon(androidx.compose.material.icons.Icons.Default.Add, null, Modifier.size(ButtonDefaults.IconSize))
                     Spacer(Modifier.width(ButtonDefaults.IconSpacing))
@@ -106,21 +110,13 @@ internal fun PlaylistPickContent(pick: PlaylistPick, all: List<Playlist>?, langu
                 Text(stringResource(R.string.pls_recent), Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.s).semantics { heading() },
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 LazyColumn(Modifier.weight(1f, fill = false).testTag(PLAYLIST_PICK_TAG)) {
+                    // Named here and not made yet: on top, ticked; unticking drops it.
+                    items(pick.fresh, key = { "new-$it" }) { name ->
+                        PickRow(name, 0, language, chosen = true, { PlainCover(48.dp, 10.dp, playlist = true) }) { pick.drop(name) }
+                    }
                     items(all, key = { it.id }) { playlist ->
-                        val chosen = playlist.id in pick.chosen
-                        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
-                            .toggleable(chosen, role = Role.Checkbox) { pick.toggle(playlist.id) }
-                            .padding(horizontal = Space.xl, vertical = Space.s),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.l)) {
-                            PlaylistCover(playlist, 48.dp, 10.dp)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                                Text(playlist.name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodyLarge.copy(textDirection = titleDirection(playlist.name), textAlign = TextAlign.Start))
-                                Text(pluralStringResource(R.plurals.listen_count, playlist.entries.size, NezzelFormat.count(playlist.entries.size, language)),
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Checkbox(chosen, null, Modifier.clearAndSetSemantics {})
-                        }
+                        PickRow(playlist.name, playlist.entries.size, language, playlist.id in pick.chosen,
+                            { PlaylistCover(playlist, 48.dp, 10.dp) }) { pick.toggle(playlist.id) }
                     }
                 }
                 Button(onDone, Modifier.fillMaxWidth().padding(horizontal = Space.xl, vertical = Space.m).heightIn(min = 48.dp)) {
@@ -130,6 +126,24 @@ internal fun PlaylistPickContent(pick: PlaylistPick, all: List<Playlist>?, langu
         }
     }
 }
+
+@Composable
+private fun PickRow(name: String, count: Int, language: String, chosen: Boolean, cover: @Composable () -> Unit, onToggle: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
+        .toggleable(chosen, role = Role.Checkbox) { onToggle() }
+        .padding(horizontal = Space.xl, vertical = Space.s),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.l)) {
+        cover()
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+            Text(name, Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyLarge.copy(textDirection = titleDirection(name), textAlign = TextAlign.Start))
+            Text(pluralStringResource(R.plurals.listen_count, count, NezzelFormat.count(count, language)),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Checkbox(chosen, null, Modifier.clearAndSetSemantics {})
+    }
+}
+
 
 /** "New playlist" as the first row of a list: a plus on a tile, in the accent color. */
 @Composable
@@ -155,12 +169,13 @@ internal fun PlaylistCover(playlist: Playlist, size: Dp, corner: Dp) {
  * A playlist name: 1 to 60 letters, not one already used (any case). [confirm] gets the name as typed; the store trims it.
  */
 @Composable
-internal fun PlaylistNameDialog(title: Int, confirm: Int, initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+internal fun PlaylistNameDialog(title: Int, confirm: Int, initial: String, onDismiss: () -> Unit, also: List<String> = emptyList(),
+                                onConfirm: (String) -> Unit) {
     val playlists = LocalPlaylists.current
     val all by (playlists?.all ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList<Playlist>()) }).collectAsState()
     var name by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
     val trimmed = name.text.trim()
-    val taken = trimmed.isNotEmpty() && trimmed != initial.trim() && all.orEmpty().any { it.name.equals(trimmed, ignoreCase = true) }
+    val taken = trimmed.isNotEmpty() && trimmed != initial.trim() && (all.orEmpty().map { it.name } + also).any { it.equals(trimmed, ignoreCase = true) }
     val valid = validPlaylistName(name.text) && !taken && trimmed != initial.trim()
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
