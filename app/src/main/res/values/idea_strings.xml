@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="idea_row">Suggest an idea</string>
+    <string name="idea_row_help">Tell us what Nezzel should add next</string>
+    <string name="idea_title">What should Nezzel add?</string>
+    <string name="idea_pick">Pick what fits. One is enough.</string>
+    <string name="idea_own_music">Play my own music from the phone</string>
+    <string name="idea_site">A site that doesn’t work</string>
+    <string name="idea_player">A better player</string>
+    <string name="idea_other">Something else</string>
+    <string name="idea_which_site">Which site?</string>
+    <string name="idea_other_site">Another site…</string>
+    <string name="idea_site_why">The last site a download failed from</string>
+    <string name="idea_site_field">Site name</string>
+    <string name="idea_more">Tell us more (optional)</string>
+    <string name="idea_sent_with">Sent without your name, with only:</string>
+    <string name="idea_sent_values">App %1$s · %2$s · Android %3$s · %4$s</string>
+    <string name="idea_send">Send</string>
+    <string name="idea_thanks">Got it, thank you</string>
+    <string name="idea_limit">You’ve sent enough ideas for today. Send more tomorrow.</string>
+</resources>

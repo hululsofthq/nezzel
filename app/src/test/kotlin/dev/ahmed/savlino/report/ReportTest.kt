@@ -91,4 +91,30 @@ class ReportTest {
         assertEquals("read", Report.sanitize("read content://media/1"))
         assertEquals("dev.ahmed.Foo.run:12", Report.sanitize("dev.ahmed.Foo.run:12"))
     }
+
+    @Test fun ideaSendsOnlyItsFieldsAndTheSiteNameNeverALink() {
+        val json = JSONObject(Idea.json(setOf(Idea.Kind.SITE, Idea.Kind.OWN_MUSIC), link,
+            "Stops at 99% https://m.video.example.com/watch/123?v=secret and www.example.com/x", "0.7.0", "ar", 35, "Samsung"))
+        assertEquals(setOf("v", "kinds", "site", "text", "app", "lang", "sdk", "brand"), json.keys().asSequence().toSet())
+        assertEquals(1, json.getInt("v"))
+        assertEquals(listOf("own_music", "site"), json.getJSONArray("kinds").let { k -> (0 until k.length()).map(k::getString) })
+        assertEquals("example.com", json.getString("site"))
+        assertEquals("Stops at 99%  and", json.getString("text"))
+        assertEquals("0.7.0", json.getString("app")); assertEquals("ar", json.getString("lang"))
+        assertEquals(35, json.getInt("sdk")); assertEquals("samsung", json.getString("brand"))
+        assertFalse(json.toString().contains("secret"))
+    }
+
+    @Test fun ideaSiteGoesOnlyWithTheSiteCardAndTypedSitesKeepOnlyTheName() {
+        assertTrue(JSONObject(Idea.json(setOf(Idea.Kind.PLAYER), "example.com", "", "0.7.0", "en", 35, null)).isNull("site"))
+        assertTrue(JSONObject(Idea.json(setOf(Idea.Kind.SITE), "not a site!", "", "0.7.0", "xx", 35, null)).let { it.isNull("site") && it.getString("lang") == "other" })
+        assertEquals("tiktok.com", Idea.site(" www.TikTok.com/@someone/video/1?x=2 "))
+        assertEquals("bbc.co.uk", Idea.site("https://news.bbc.co.uk/a"))
+        assertEquals("tiktok", Idea.site("TikTok"))
+        assertNull(Idea.site("  "))
+        assertEquals(Idea.TEXT_CAP, Idea.text("a".repeat(Idea.TEXT_CAP + 10)).length)
+        assertFalse(Idea.canSend(emptySet(), "  "))
+        assertTrue(Idea.canSend(setOf(Idea.Kind.OTHER), ""))
+        assertTrue(Idea.canSend(emptySet(), "x"))
+    }
 }

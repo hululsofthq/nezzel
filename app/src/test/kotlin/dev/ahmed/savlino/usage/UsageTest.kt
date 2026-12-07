@@ -554,4 +554,31 @@ class UsageTest {
         assertEquals(listOf("crash", "failure"), posts.map { JSONObject(it.second).getString("kind") })
         assertTrue(usage.queued().isEmpty())
     }
+
+    @Test fun anIdeaGoesOnTapWithTheSwitchOffWaitsOfflineIsSentOnceAndStopsAtFiveADay() = runBlocking {
+        on = false; answer = PostResult.TRY_LATER
+        assertTrue(usage.idea("{\"n\":0}"))
+        assertEquals(listOf(InboxClient.IDEA), posts.map { it.first })
+        assertTrue(usage.hasConsented())
+        usage.clear()
+        answer = PostResult.SENT; posts.clear()
+        assertFalse(usage.sendConsentedOnly())
+        assertEquals(listOf(InboxClient.IDEA to "{\"n\":0}"), posts)
+        assertFalse(usage.hasConsented())
+        posts.clear(); usage.sendConsentedOnly(); usage.sendDaily()
+        assertTrue(posts.isEmpty())
+        repeat(Usage.MAX_IDEAS - 1) { assertTrue(usage.idea("{\"n\":${it + 1}}")) }
+        assertFalse(usage.idea("{}"))
+        assertEquals(Usage.MAX_IDEAS - 1, posts.size)
+        clock += 86_400_000L
+        assertTrue(usage.idea("{}"))
+    }
+
+    @Test fun theLastFailedSiteIsKeptAsItsNameOnlyEvenWithTheSwitchOff() {
+        on = false
+        assertNull(usage.lastFailedSite())
+        usage.failed(Report.DOWNLOAD, "Failed", link, null)
+        assertEquals("example.com", usage.lastFailedSite())
+        assertTrue(posts.isEmpty())
+    }
 }

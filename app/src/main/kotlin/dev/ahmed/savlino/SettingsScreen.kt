@@ -84,12 +84,16 @@ private fun MainSettings(
     app: NezzelApplication?, onAdvanced: () -> Unit,
 ) {
     var picker by rememberSaveable { mutableStateOf<String?>(null) }
+    var idea by rememberSaveable { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val languages = listOf("ar" to stringResource(R.string.language_ar), "en" to stringResource(R.string.language_en),
         "fr" to stringResource(R.string.language_fr))
     val themes = listOf(ThemePref.System to stringResource(R.string.theme_system), ThemePref.Light to stringResource(R.string.theme_light),
         ThemePref.Dark to stringResource(R.string.theme_dark))
     ScrollOnTabReselect { scroll.scrollTo(0) }
-    Scaffold(topBar = { ScreenHeader(stringResource(R.string.settings)) }) { insets ->
+    Scaffold(topBar = { ScreenHeader(stringResource(R.string.settings)) }, snackbarHost = { SnackbarHost(snackbar) }) { insets ->
         Column(Modifier.fillMaxSize().padding(insets).verticalScroll(scroll)
             .padding(top = Space.s, bottom = Space.xl),
             verticalArrangement = Arrangement.spacedBy(Space.xl)) {
@@ -115,7 +119,22 @@ private fun MainSettings(
                     body = stringResource(R.string.settings_advanced_help), onClick = onAdvanced)
             }
             app?.let { StatusArchiveSettings(it, language) }
-            AboutSection(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, onHowItWorks, language = language, updates = updates)
+            AboutSection(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, onHowItWorks, language = language, updates = updates) {
+                if (app != null) SettingsNavRow(stringResource(R.string.idea_row), R.drawable.ic_ms_lightbulb,
+                    body = stringResource(R.string.idea_row_help), chevron = false) { idea = true }
+            }
+        }
+    }
+    if (idea && app != null) {
+        val suggested = remember(app) { app.usageStore.lastFailedSite() }
+        IdeaSheet(suggested, IdeaContext.current(language), onDismiss = { idea = false }) { json ->
+            idea = false
+            scope.launch {
+                // Sent on this tap whatever Help improve says; offline it waits and goes later.
+                val taken = withContext(kotlinx.coroutines.Dispatchers.IO) { app.usageStore.idea(json) }
+                snackbar.currentSnackbarData?.dismiss()
+                snackbar.showSnackbar(context.getString(if (taken) R.string.idea_thanks else R.string.idea_limit))
+            }
         }
     }
     when (picker) {
