@@ -17,6 +17,7 @@ internal data class QueueSnapshot(
     val entries: List<QueueEntry> = emptyList(),
     val currentId: QueueEntryId? = null,
     val positionMs: Long = 0,
+    val playingNext: Set<QueueEntryId> = emptySet(),
 )
 
 /** Single application instance. Revisions also fence a delayed checkpoint after Clear. */
@@ -33,15 +34,17 @@ internal open class PlaybackQueueStore(private val file: File) {
                 val rows = json.getJSONArray("entries")
                 if (json.getInt("version") != 1 || rows.length() > QUEUE_LIMIT) return@withContext QueueSnapshot()
                 val ids = mutableSetOf<QueueEntryId>()
+                val next = mutableSetOf<QueueEntryId>()
                 val entries = List(rows.length()) { i ->
                     val row = rows.getJSONObject(i)
                     val id = row.getString("id")
                     val uri = Uri.parse(row.getString("uri"))
                     require(id.length in 1..36 && ids.add(id) && validQueueUri(uri))
+                    if (row.optBoolean("next")) next += id
                     QueueEntry(id, uri)
                 }
                 val current = json.optString("current").takeIf(ids::contains)
-                QueueSnapshot(entries, current, if (current == null) 0 else json.optLong("position").coerceAtLeast(0))
+                QueueSnapshot(entries, current, if (current == null) 0 else json.optLong("position").coerceAtLeast(0), next)
             }
         } catch (_: Exception) {
             QueueSnapshot()
@@ -55,7 +58,8 @@ internal open class PlaybackQueueStore(private val file: File) {
         try {
             val rows = JSONArray()
             snapshot.entries.forEach { row ->
-                rows.put(JSONObject().put("id", row.id).put("uri", row.uri.toString()))
+                rows.put(JSONObject().put("id", row.id).put("uri", row.uri.toString())
+                    .apply { if (row.id in snapshot.playingNext) put("next", true) })
             }
             val json = JSONObject().put("version", 1).put("entries", rows)
                 .put("current", snapshot.currentId).put("position", snapshot.positionMs)

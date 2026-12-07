@@ -127,11 +127,18 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
     var showResume by remember(item.uri, resumedAt) { mutableStateOf(resumedAt > 0) }
     val exploring = rememberTouchExploration()
     val volume = rememberVolumeLevel()
-    // Listen: the same video goes on as sound only, in the queue, from this second; the page closes into the mini player.
+    // Listen: the same video goes on as sound only, in the queue, from this second; this page stays as its player
+    // (listen mode) until it is closed, which leaves the sound in the mini player.
     val listen = dev.ahmed.savlino.listen.LocalListen.current
     val listenScope = rememberCoroutineScope()
     val listenContext = LocalContext.current
     var listenBusy by remember(item.uri) { mutableStateOf(false) }
+    var listening by remember(item.uri) { mutableStateOf(false) }
+    // The top bar (Close, Share) stays up over the listen page: nothing there to uncover.
+    DisposableEffect(listening) {
+        if (listening) { controls.show(); controls.focus("listen", true) }
+        onDispose { controls.focus("listen", false) }
+    }
     LaunchedEffect(item.uri, resumedAt) { if (resumedAt > 0) { delay(6_000); showResume = false } }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     LaunchedEffect(current, lifecycle) { if (current) owner.foreground(lifecycle.isAtLeast(Lifecycle.State.RESUMED)) }
@@ -410,7 +417,7 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
                                         val result = owner.listenToCurrentVideo()
                                         listenBusy = false
                                         when (result) {
-                                            dev.ahmed.savlino.playback.QueueResult.OK -> { listen.listened(); onClose() }
+                                            dev.ahmed.savlino.playback.QueueResult.OK -> { listen.listened(); listening = true }
                                             dev.ahmed.savlino.playback.QueueResult.STALE_ENTRY -> Unit
                                             else -> android.widget.Toast.makeText(listenContext, listenContext.getString(
                                                 if (result == dev.ahmed.savlino.playback.QueueResult.NO_AUDIO) R.string.listen_no_sound
@@ -432,6 +439,12 @@ internal fun ViewerVideo(item: ViewerItem, current: Boolean, owner: PlaybackCoor
         if (current) AnimatedVisibility(boosted, Modifier.align(Alignment.TopCenter)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(top = TOP_BAR + Space.s),
             enter = fadeIn(easeOut(reduced, 120)), exit = fadeOut(easeOut(reduced, 240))) { BoostPill(language) }
+        // Listen mode: the page becomes the queue's player, under the viewer's own top bar. The picture's card grows in.
+        AnimatedVisibility(listening, Modifier.fillMaxSize(), enter = fadeIn(easeOut(reduced, 200)) +
+            androidx.compose.animation.scaleIn(easeOut(reduced, 400), initialScale = if (reduced) 1f else 1.04f), exit = fadeOut(easeOut(reduced, 120))) {
+            dev.ahmed.savlino.listen.ListenPage(language, onEmpty = onClose, Modifier.padding(top = TOP_BAR)
+                .pointerInput(Unit) { detectTapGestures { } })
+        }
     }
 }
 

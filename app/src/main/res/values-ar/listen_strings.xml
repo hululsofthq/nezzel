@@ -23,7 +23,7 @@
     <string name="listen_queue">قائمة الانتظار</string>
     <string name="listen_now">يُشغَّل الآن</string>
     <string name="listen_nothing_next">لا شيء بعد هذا</string>
-    <string name="listen_nothing_next_body">اسحب أي ملف صوتي في التنزيلات إلى اليمين ليُشغَّل تاليًا</string>
+    <string name="listen_nothing_next_body">اسحب أي ملف في التنزيلات إلى اليمين ليُشغَّل تاليًا</string>
     <string name="listen_listen_description">استماع للصوت فقط</string>
     <string name="listen_no_sound">هذا الفيديو بلا صوت</string>
     <string name="listen_playing">يُشغَّل: %1$s، %2$s</string>
@@ -34,4 +34,19 @@
     <string name="listen_move_down">نقل للأسفل</string>
     <string name="listen_remove">إزالة من قائمة الانتظار</string>
     <string name="listen_drag">اسحب لتغيير الترتيب</string>
+    <string name="filter_audio">الصوت</string>
+    <string name="listen_clear">مسح</string>
+    <string name="listen_cleared">أُفرغت قائمة الانتظار</string>
+    <plurals name="listen_count">
+        <item quantity="zero">لا مقاطع</item>
+        <item quantity="one">مقطع واحد</item>
+        <item quantity="two">مقطعان</item>
+        <item quantity="few">%1$s مقاطع</item>
+        <item quantity="many">%1$s مقطعًا</item>
+        <item quantity="other">%1$s مقطع</item>
+    </plurals>
+    <string name="listen_hours_minutes">%1$s س %2$s د</string>
+    <string name="listen_minutes">%1$s د</string>
+    <string name="listen_group_next">تاليًا · %1$s</string>
+    <string name="listen_group_later">بعد ذلك · %1$s</string>
 </resources>

@@ -412,13 +412,24 @@ private fun rememberListen(language: String): dev.ahmed.savlino.listen.ListenSta
                 dev.ahmed.savlino.listen.ListenMessage.PLAYS_NEXT -> R.string.listen_plays_next
                 dev.ahmed.savlino.listen.ListenMessage.ADDED -> R.string.listen_added
                 dev.ahmed.savlino.listen.ListenMessage.REMOVED -> R.string.listen_removed
+                dev.ahmed.savlino.listen.ListenMessage.CLEARED -> R.string.listen_cleared
                 dev.ahmed.savlino.listen.ListenMessage.CLOSED -> R.string.listen_closed
                 dev.ahmed.savlino.listen.ListenMessage.FAILED -> R.string.listen_failed
                 dev.ahmed.savlino.listen.ListenMessage.FULL -> return@ListenState context.getString(R.string.listen_full,
                     dev.ahmed.savlino.locale.NezzelFormat.count(500, currentLanguage))
             })
-        }, undoLabel = { context.getString(R.string.listen_undo) })
+        }, undoLabel = { context.getString(R.string.listen_undo) }, closedFlag = ListenClosedPrefs(context))
+    }.also { listen ->
+        // Sound started another way (headset button, notification) while the bar was closed: it comes back.
+        LaunchedEffect(listen) { listen.state.collect { if (it.isPlaying) listen.playing() } }
     }
+}
+
+/** The mini player's "closed", kept across launches. */
+private class ListenClosedPrefs(context: android.content.Context) : dev.ahmed.savlino.listen.ListenClosedFlag {
+    private val prefs = context.getSharedPreferences("listen", android.content.Context.MODE_PRIVATE)
+    override fun read() = prefs.getBoolean("closed", false)
+    override fun write(closed: Boolean) { prefs.edit().putBoolean("closed", closed).apply() }
 }
 
 /** Its own scope: a tab switch recomposes these lines, not the whole app body. */

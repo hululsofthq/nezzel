@@ -41,7 +41,7 @@ class FilterRowTest {
                 }
             }
         }
-        val labels = listOf(R.string.filter_all, R.string.filter_videos, R.string.audio_group, R.string.filter_images, R.string.statuses_tab)
+        val labels = listOf(R.string.filter_all, R.string.filter_videos, R.string.filter_audio, R.string.filter_images, R.string.statuses_tab)
             .map { activity.getString(it) }
         val chips = labels.map { compose.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
         chips.forEach { assertEquals("Chips share one line", chips.first().center.y, it.center.y, 1f) }

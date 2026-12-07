@@ -19,7 +19,7 @@
     <string name="listen_queue">Queue</string>
     <string name="listen_now">Now playing</string>
     <string name="listen_nothing_next">Nothing after this</string>
-    <string name="listen_nothing_next_body">In Downloads, swipe an audio file left to play it next</string>
+    <string name="listen_nothing_next_body">In Downloads, swipe a file left to play it next</string>
     <string name="listen_listen_description">Listen to the sound only</string>
     <string name="listen_no_sound">This video has no sound</string>
     <string name="listen_playing">Playing: %1$s, %2$s</string>
@@ -30,4 +30,15 @@
     <string name="listen_move_down">Move down</string>
     <string name="listen_remove">Remove from queue</string>
     <string name="listen_drag">Drag to reorder</string>
+    <string name="filter_audio">Audio</string>
+    <string name="listen_clear">Clear</string>
+    <string name="listen_cleared">Queue cleared</string>
+    <plurals name="listen_count">
+        <item quantity="one">%1$s file</item>
+        <item quantity="other">%1$s files</item>
+    </plurals>
+    <string name="listen_hours_minutes">%1$s h %2$s min</string>
+    <string name="listen_minutes">%1$s min</string>
+    <string name="listen_group_next">Playing next · %1$s</string>
+    <string name="listen_group_later">Up next · %1$s</string>
 </resources>

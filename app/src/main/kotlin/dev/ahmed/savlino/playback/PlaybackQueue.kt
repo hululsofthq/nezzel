@@ -42,17 +42,36 @@ data class QueueState(
     val lastIssue: QueueIssue? = null,
     /** The current file's length once the player knows it; 0 while unknown (a restored, paused queue). */
     val durationMs: Long = 0,
+    /** Entries after the current one that were added with Play next and not moved since: the queue's "Playing next" group. */
+    val playingNext: Set<QueueEntryId> = emptySet(),
+)
+
+/**
+ * An edit the queue committed, and all its Undo needs, taken in the same step: the entries it added or took out, the slot
+ * the first one held, and which of them were in "Playing next". A failed edit carries only its [result].
+ */
+data class QueueEdit(
+    val result: QueueResult,
+    val entries: List<QueueEntry> = emptyList(),
+    val index: Int = -1,
+    val playingNext: Set<QueueEntryId> = emptySet(),
 )
 
 /** What the screens may ask of the queue; [PlaybackQueue] is the real one, tests pass their own. */
 interface QueueCommands {
     val state: StateFlow<QueueState>
-    suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean = false): QueueResult
-    suspend fun playNext(item: SavedMedia): QueueResult
-    suspend fun addToQueue(item: SavedMedia): QueueResult
+    /** The whole list, from [start] (an index into [items]); shuffled lists start anywhere. */
+    suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean = false, start: Int = 0): QueueResult
+    suspend fun playNext(item: SavedMedia): QueueEdit
+    suspend fun addToQueue(item: SavedMedia): QueueEdit
     suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult
-    suspend fun remove(id: QueueEntryId): QueueResult
-    suspend fun restore(entry: QueueEntry, index: Int): QueueResult
+    suspend fun remove(id: QueueEntryId): QueueEdit
+    /** Everything after the current file goes; the current one plays on. */
+    suspend fun clearUpNext(): QueueEdit
+    /** Undo for [remove] and [clearUpNext]: the same entries back in their slot. */
+    suspend fun restore(edit: QueueEdit): QueueResult
+    /** Stops the sound and lets the service go; the queue stays, paused where it was, for the next Play. */
+    suspend fun stop(): QueueResult
     suspend fun play(): QueueResult
     suspend fun pause(): QueueResult
     suspend fun next(): QueueResult
@@ -127,13 +146,14 @@ class PlaybackQueue internal constructor(
         }
     }
 
-    override suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean): QueueResult = command {
+    override suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean, start: Int): QueueResult = command {
         val sources = items.filter { it.kind == SavedMediaKind.AUDIO || it.kind == SavedMediaKind.VIDEO }
         if (sources.isEmpty()) return@command QueueResult.EMPTY
         if (sources.size > QUEUE_LIMIT) return@command QueueResult.FULL
         if (sources.any { !validQueueUri(it.uri) }) return@command QueueResult.INVALID_SOURCE
         val ordered = if (shuffle) sources.shuffled() else sources
-        val first = ordered.first()
+        val at = if (shuffle) 0 else items.getOrNull(start)?.let { sources.indexOf(it) }?.coerceAtLeast(0) ?: 0
+        val first = ordered[at]
         checkpointFile(player)?.join()
         val position = resumeWrites.withLock {
             environment.resume.position(savedItem(first.uri), first.size, first.durationMillis ?: 0)
@@ -141,30 +161,36 @@ class PlaybackQueue internal constructor(
         val target = activePlayer() ?: return@command QueueResult.START_FAILED
         environment.videoOwner?.pause()
         val entries = ordered.map { entry(it.uri) }
-        install(target, entries, 0, position)
+        mutableState.value = mutableState.value.copy(playingNext = emptySet())
+        install(target, entries, at, position)
         target.play()
         if (player === target) QueueResult.OK else QueueResult.START_FAILED
     }
 
-    override suspend fun playNext(item: SavedMedia): QueueResult = insert(item, next = true)
-    override suspend fun addToQueue(item: SavedMedia): QueueResult = insert(item, next = false)
+    override suspend fun playNext(item: SavedMedia): QueueEdit = insert(item, next = true)
+    override suspend fun addToQueue(item: SavedMedia): QueueEdit = insert(item, next = false)
 
-    private suspend fun insert(item: SavedMedia, next: Boolean): QueueResult = command {
+    /** Returns the entry it made, so an Undo removes exactly that one whatever else was added meanwhile. */
+    private suspend fun insert(item: SavedMedia, next: Boolean): QueueEdit = editCommand {
         if (!validQueueUri(item.uri) || (item.kind != SavedMediaKind.AUDIO && item.kind != SavedMediaKind.VIDEO))
-            return@command QueueResult.INVALID_SOURCE
+            return@editCommand QueueEdit(QueueResult.INVALID_SOURCE)
         val current = mutableState.value
-        if (current.entries.size >= QUEUE_LIMIT) return@command QueueResult.FULL
-        val index = if (next) current.entries.indexOfFirst { it.id == current.currentId } + 1 else current.entries.size
+        if (current.entries.size >= QUEUE_LIMIT) return@editCommand QueueEdit(QueueResult.FULL)
+        val playing = current.entries.indexOfFirst { it.id == current.currentId }
+        // Nothing current (the queue ran out): both go after what already played, never before it.
+        val index = if (next && playing >= 0) playing + 1 else current.entries.size
         val entry = entry(item.uri)
+        val flags = if (next) current.playingNext + entry.id else current.playingNext
         val target = player?.takeIf { loadedOnPlayer }
         if (target == null) {
             val entries = current.entries.toMutableList().apply { add(index, entry) }
-            updateDormant(snapshot().copy(entries = entries))
+            updateDormant(snapshot().copy(entries = entries, playingNext = flags))
         } else {
+            mutableState.value = current.copy(playingNext = flags)
             edit { target.addMediaItem(index, mediaItem(entry)) }
             publish(target, entriesChanged = true)
         }
-        QueueResult.OK
+        QueueEdit(QueueResult.OK, listOf(entry), index, if (next) setOf(entry.id) else emptySet())
     }
 
     override suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult = command {
@@ -174,11 +200,14 @@ class PlaybackQueue internal constructor(
         if (from == -1 || anchor == -1) return@command QueueResult.STALE_ENTRY
         val to = if (anchor > from) anchor - 1 else anchor
         if (from != to) {
+            // A moved file is placed by hand: it leaves "Playing next".
+            val flags = mutableState.value.playingNext - id
             val target = player?.takeIf { loadedOnPlayer }
             if (target == null) {
                 val reordered = entries.toMutableList().apply { add(to, removeAt(from)) }
-                updateDormant(snapshot().copy(entries = reordered))
+                updateDormant(snapshot().copy(entries = reordered, playingNext = flags))
             } else {
+                mutableState.value = mutableState.value.copy(playingNext = flags)
                 edit { target.moveMediaItem(from, to) }
                 publish(target, entriesChanged = true)
             }
@@ -186,32 +215,67 @@ class PlaybackQueue internal constructor(
         QueueResult.OK
     }
 
-    override suspend fun remove(id: QueueEntryId): QueueResult = command {
-        val index = mutableState.value.entries.indexOfFirst { it.id == id }
-        if (index < 0) return@command QueueResult.STALE_ENTRY
+    /** The slot is read inside the same step as the removal, so a racing edit can't make Undo restore elsewhere. */
+    override suspend fun remove(id: QueueEntryId): QueueEdit = editCommand {
+        val current = mutableState.value
+        val index = current.entries.indexOfFirst { it.id == id }
+        if (index < 0) return@editCommand QueueEdit(QueueResult.STALE_ENTRY)
+        val undo = QueueEdit(QueueResult.OK, listOf(current.entries[index]), index, current.playingNext.intersect(setOf(id)))
         removeAt(index)
-        QueueResult.OK
+        undo
+    }
+
+    override suspend fun clearUpNext(): QueueEdit = editCommand {
+        val current = mutableState.value
+        val playing = current.entries.indexOfFirst { it.id == current.currentId }
+        val gone = if (playing < 0) emptyList() else current.entries.drop(playing + 1)
+        if (gone.isEmpty()) return@editCommand QueueEdit(QueueResult.EMPTY)
+        val target = player?.takeIf { loadedOnPlayer }
+        if (target == null) {
+            updateDormant(snapshot().copy(entries = current.entries.take(playing + 1), playingNext = emptySet()))
+        } else {
+            edit { target.removeMediaItems(playing + 1, current.entries.size) }
+            publish(target, entriesChanged = true)
+        }
+        QueueEdit(QueueResult.OK, gone, playing + 1, current.playingNext.intersect(gone.mapTo(HashSet()) { it.id }))
     }
 
     /**
-     * Undo for [remove]: the same entry (same id) back at [index], clamped to the queue as it is now. A queue left with
-     * nothing current (its last entry removed) takes it as current again, paused.
+     * The same entries (same ids) back at the edit's slot, clamped to the queue as it is now. A queue left empty takes
+     * the first one as current again, paused.
      */
-    override suspend fun restore(entry: QueueEntry, index: Int): QueueResult = command {
-        if (!validQueueUri(entry.uri)) return@command QueueResult.INVALID_SOURCE
+    override suspend fun restore(undo: QueueEdit): QueueResult = command {
+        val back = undo.entries
+        if (undo.result != QueueResult.OK || back.isEmpty()) return@command QueueResult.STALE_ENTRY
+        if (back.any { !validQueueUri(it.uri) }) return@command QueueResult.INVALID_SOURCE
         val current = mutableState.value
-        if (current.entries.any { it.id == entry.id }) return@command QueueResult.STALE_ENTRY
-        if (current.entries.size >= QUEUE_LIMIT) return@command QueueResult.FULL
-        val at = index.coerceIn(0, current.entries.size)
+        val ids = current.entries.mapTo(HashSet()) { it.id }
+        if (back.any { it.id in ids }) return@command QueueResult.STALE_ENTRY
+        if (current.entries.size + back.size > QUEUE_LIMIT) return@command QueueResult.FULL
+        val at = undo.index.coerceIn(0, current.entries.size)
+        val flags = current.playingNext + undo.playingNext
         val target = player?.takeIf { loadedOnPlayer }
         if (target == null) {
-            val entries = current.entries.toMutableList().apply { add(at, entry) }
-            updateDormant(snapshot().copy(entries = entries, currentId = current.currentId ?: entry.id,
-                positionMs = if (current.currentId == null) 0 else current.positionMs))
+            val entries = current.entries.toMutableList().apply { addAll(at, back) }
+            val first = current.entries.isEmpty()
+            updateDormant(snapshot().copy(entries = entries, currentId = if (first) back.first().id else current.currentId,
+                positionMs = if (first) 0 else current.positionMs, playingNext = flags))
         } else {
-            edit { target.addMediaItem(at, mediaItem(entry)) }
+            mutableState.value = current.copy(playingNext = flags)
+            edit { target.addMediaItems(at, back.map(::mediaItem)) }
             publish(target, entriesChanged = true)
         }
+        QueueResult.OK
+    }
+
+    override suspend fun stop(): QueueResult = command {
+        val target = player?.takeIf { loadedOnPlayer && handoff == null } ?: return@command QueueResult.OK
+        target.pause()
+        checkpointFile(target)
+        publish(target)
+        loadedOnPlayer = false
+        updateDormant(snapshot())
+        stop?.invoke()
         QueueResult.OK
     }
 
@@ -376,12 +440,15 @@ class PlaybackQueue internal constructor(
         }
     }
 
-    private suspend fun command(action: suspend () -> QueueResult): QueueResult =
+    private suspend fun command(action: suspend () -> QueueResult): QueueResult = locked({ it }, action)
+    private suspend fun editCommand(action: suspend () -> QueueEdit): QueueEdit = locked({ it.result }, action)
+
+    private suspend fun <T> locked(result: (T) -> QueueResult, action: suspend () -> T): T =
         withContext(Dispatchers.Main.immediate) {
             commands.withLock {
                 restored.await()
                 val before = latestWrite
-                action().also { if (it == QueueResult.OK && latestWrite !== before) latestWrite?.await() }
+                action().also { if (result(it) == QueueResult.OK && latestWrite !== before) latestWrite?.await() }
             }
         }
 
@@ -415,7 +482,7 @@ class PlaybackQueue internal constructor(
             loadedOnPlayer = false
             val left = current.entries.toMutableList().apply { removeAt(index) }
             updateDormant(QueueSnapshot(left, if (removingCurrent) successor?.id else current.currentId,
-                if (removingCurrent) 0 else current.positionMs))
+                if (removingCurrent) 0 else current.positionMs, current.playingNext - entry.id))
             stop?.invoke()
         } else {
             edit {
@@ -470,7 +537,8 @@ class PlaybackQueue internal constructor(
                 Player.STATE_ENDED -> PlaybackState.Ended
                 else -> PlaybackState.Idle
             }, playWhenReady = target.playWhenReady, isPlaying = target.isPlaying,
-            durationMs = if (id == null) 0 else target.duration.coerceAtLeast(0))
+            durationMs = if (id == null) 0 else target.duration.coerceAtLeast(0),
+            playingNext = playingNextAfter(entries, id, current.playingNext))
         persist()
         if (target.isPlaying && tick == null) tick = environment.scheduler.after(5_000) {
             tick = null
@@ -527,12 +595,20 @@ class PlaybackQueue internal constructor(
         try { block() } finally { editingPlayer = false }
     }
 
-    private fun snapshot(): QueueSnapshot = mutableState.value.let { QueueSnapshot(it.entries, it.currentId, it.positionMs) }
+    private fun snapshot(): QueueSnapshot = mutableState.value.let { QueueSnapshot(it.entries, it.currentId, it.positionMs, it.playingNext) }
 
     private fun showDormant(snapshot: QueueSnapshot, playback: PlaybackState? = null) {
         mutableState.value = QueueState(snapshot.entries, snapshot.currentId, snapshot.positionMs,
             playback ?: if (snapshot.currentId == null) PlaybackState.Idle else PlaybackState.Ready,
-            lastIssue = mutableState.value.lastIssue)
+            lastIssue = mutableState.value.lastIssue,
+            playingNext = playingNextAfter(snapshot.entries, snapshot.currentId, snapshot.playingNext))
+    }
+
+    /** "Playing next" keeps only entries still waiting after the current one: a file that played or went leaves it. */
+    private fun playingNextAfter(entries: List<QueueEntry>, currentId: QueueEntryId?, flags: Set<QueueEntryId>): Set<QueueEntryId> {
+        if (flags.isEmpty()) return flags
+        val playing = entries.indexOfFirst { it.id == currentId }
+        return entries.drop(playing + 1).mapNotNullTo(HashSet()) { entry -> entry.id.takeIf { it in flags } }
     }
 
     private fun updateDormant(snapshot: QueueSnapshot, playback: PlaybackState? = null) {

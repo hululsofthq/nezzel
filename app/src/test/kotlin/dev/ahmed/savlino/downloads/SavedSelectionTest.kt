@@ -125,7 +125,7 @@ class SavedSelectionTest {
     }
     @Test fun filterChangeClearsSelectionAndSelectAllOnlySelectsVisibleFiles() = render { a, _, shared ->
         longPress(a, "Family")
-        chip(a, context.getString(R.string.audio_group))
+        chip(a, context.getString(R.string.filter_audio))
         assertFalse(texts(nodes(a)).any { it.endsWith(" selected") })
         longPress(a, "Song")
         // Song is the only visible file, so everything visible is already selected: the toggle offers Deselect all.

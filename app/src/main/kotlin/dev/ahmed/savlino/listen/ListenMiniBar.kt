@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,7 +65,8 @@ fun ListenMiniBar(language: String, modifier: Modifier = Modifier) {
     val listen = LocalListen.current ?: return
     val state by listen.state.collectAsState()
     val reduced = LocalReducedMotion.current
-    // The queue sheet is a window of its own; hosted here so a tab switch enters nothing new.
+    // The queue sheet is a window of its own; hosted here so a tab switch enters nothing new. It opens over a listen
+    // page too: a video's page never puts a music bar in this slot.
     ListenSheetHost(language)
     AnimatedVisibility(listen.shows(state), modifier,
         enter = if (reduced) fadeIn(tween(150)) else slideInVertically(tween(400, easing = Motion.EaseOut)) { it } + fadeIn(tween(150)),
@@ -196,13 +198,15 @@ internal fun MiniBarContent(listen: ListenState, state: QueueState, language: St
                 CustomAccessibilityAction(closeLabel) { listen.close(); true })
         },
         shape = Dock.SHAPE, color = Dock.color, contentColor = MaterialTheme.colorScheme.onSurface, shadowElevation = Dock.SHADOW) {
-        Box(Modifier.fillMaxSize().progressLine(progress, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.surfaceContainerHighest)) {
+        // The line runs along the bottom edge, inset past the rounded ends so the corners never cut it.
+        Box(Modifier.fillMaxSize().progressLine(progress, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.surfaceContainerHighest,
+            height = 3.dp, inset = Dock.CORNER * .75f, bottom = true)) {
             Row(Modifier.fillMaxSize().padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 EntryCover(entry.uri, 48.dp, 16.dp)
                 Crossfade(title to position, Modifier.weight(1f).padding(horizontal = 12.dp), animationSpec = tween(if (reduced) 0 else 150), label = "listen-title") { (shownTitle, shownPosition) ->
                     Column(Modifier.clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(NezzelFormat.firstStrong(shownTitle), style = MaterialTheme.typography.titleSmall.copy(textDirection = TextDirection.Content),
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(NezzelFormat.firstStrong(shownTitle), Modifier.fillMaxWidth(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleSmall.copy(textDirection = titleDirection(shownTitle), textAlign = TextAlign.Start))
                         Text(shownPosition, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                 }

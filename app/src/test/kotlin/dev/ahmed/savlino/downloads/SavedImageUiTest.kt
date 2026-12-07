@@ -76,7 +76,7 @@ class SavedImageUiTest {
         click(a, context.getString(R.string.filter_videos))
         assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Movie")))
         assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
-        click(a, context.getString(R.string.audio_group))
+        click(a, context.getString(R.string.filter_audio))
         assertTrue(texts(nodes(a)).contains(NezzelFormat.firstStrong("Song")))
         assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Photo")))
         click(a, context.getString(R.string.filter_all))
@@ -88,7 +88,7 @@ class SavedImageUiTest {
         render({ screen(listOf(image, video, audio)) }) { a ->
             assertEquals(2f, a.resources.configuration.fontScale, 0f)
             val labels = listOf(context.getString(R.string.filter_all), context.getString(R.string.filter_videos),
-                context.getString(R.string.audio_group), string("filter_images"))
+                context.getString(R.string.filter_audio), string("filter_images"))
             val chips = labels.map { clickNode(a, it) }
             val density = context.resources.displayMetrics.density
             val screenWidth = context.resources.displayMetrics.widthPixels.toFloat()

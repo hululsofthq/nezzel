@@ -13,7 +13,7 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextAlign
@@ -81,8 +82,7 @@ internal fun ListenSheetContent(listen: ListenState, state: QueueState, language
                 if (pinned) Box(Modifier.padding(horizontal = Space.m)) { MiniBarContent(listen, state, language) }
                 else PlayerControls(listen, state, language)
             }
-            Text(stringResource(R.string.listen_queue), Modifier.padding(horizontal = Space.xl, vertical = Space.s)
-                .semantics { heading() }, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            QueueHeader(listen, state, language)
             QueueList(listen, state, language, Modifier.weight(1f))
         }
         // Undo shows at the sheet's visible bottom, whatever stop it rests at.
@@ -98,6 +98,38 @@ private fun Modifier.layoutAtVisibleBottom(windowHeight: Int, sheetTop: () -> Fl
     }
 }
 
+/** "Queue", how many files and how long they run together (only when every length is known), and Clear. */
+@Composable
+private fun QueueHeader(listen: ListenState, state: QueueState, language: String) {
+    val library = LocalListenLibrary.current
+    val total = remember(state.entries, library) {
+        state.entries.sumOf { entry -> library.find(entry.uri)?.durationMillis?.takeIf { it > 0 } ?: return@remember null }
+    }
+    val count = pluralStringResource(R.plurals.listen_count, state.entries.size, NezzelFormat.count(state.entries.size, language))
+    val summary = listOfNotNull(count, total?.let { queueLength(it, language) }).joinToString(stringResource(R.string.separator))
+    val after = state.entries.size - 1 - state.entries.indexOfFirst { it.id == state.currentId }
+    Row(Modifier.fillMaxWidth().padding(start = Space.xl, end = Space.m, top = Space.s, bottom = Space.xs),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+            Text(stringResource(R.string.listen_queue), style = MaterialTheme.typography.titleLarge)
+            Text(summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        // Clear empties what comes after the current file; Undo puts it all back.
+        if (state.currentId != null && after > 0) TextButton(listen::clearUpNext, Modifier.heightIn(min = 48.dp)) {
+            Text(stringResource(R.string.listen_clear))
+        }
+    }
+}
+
+/** "5 h 42 min", "42 min": a length to read, not a timer. */
+@Composable
+private fun queueLength(millis: Long, language: String): String {
+    val minutes = (millis / 60_000).coerceAtLeast(1)
+    val hours = minutes / 60
+    return if (hours > 0) stringResource(R.string.listen_hours_minutes, NezzelFormat.count(hours.toInt(), language), NezzelFormat.count((minutes % 60).toInt(), language))
+    else stringResource(R.string.listen_minutes, NezzelFormat.count(minutes.toInt(), language))
+}
+
 @Composable
 private fun PlayerControls(listen: ListenState, state: QueueState, language: String) {
     val entry = state.entries.firstOrNull { it.id == state.currentId } ?: return
@@ -109,8 +141,8 @@ private fun PlayerControls(listen: ListenState, state: QueueState, language: Str
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.l)) {
             EntryCover(entry.uri, 72.dp, 16.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
-                Text(NezzelFormat.firstStrong(title), style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Content),
-                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(NezzelFormat.firstStrong(title), Modifier.fillMaxWidth(), maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium.copy(textDirection = titleDirection(title), textAlign = TextAlign.Start))
                 Text(stringResource(R.string.listen_position, NezzelFormat.count(index + 1, language), NezzelFormat.count(state.entries.size, language)),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -139,50 +171,50 @@ private fun PlayerControls(listen: ListenState, state: QueueState, language: Str
 
 /**
  * The live reorder: the list shows [order], which follows the queue except while a row is held. The held row moves by
- * [offset] in its layer only; crossing a neighbour's middle swaps the two in [order] (one tick), and the drop sends one move().
+ * [offset] in its layer only; crossing another file's middle swaps the two in [order] (one tick), and the drop sends one
+ * move(). Rows are found by key, so the group headings between them never count as a slot.
  */
 @Stable
 internal class QueueReorder(private val list: LazyListState, private val haptics: HapticFeedback) {
     var order by mutableStateOf<List<QueueEntry>>(emptyList())
     var dragging by mutableStateOf<String?>(null); private set
-    private var index = -1
     private var startIndex = -1
     private var delta by mutableFloatStateOf(0f)
     private var initialOffset = 0
+    private fun held() = dragging?.let { id -> list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } }
     /** The held row's shift from its slot; read in its graphics layer only. */
     val offset: Float get() {
-        val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return 0f
+        val info = held() ?: return 0f
         return initialOffset + delta - info.offset
     }
 
     fun sync(entries: List<QueueEntry>) { if (dragging == null) order = entries }
 
     fun start(id: String) {
-        val at = order.indexOfFirst { it.id == id }
-        val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at } ?: return
-        dragging = id; index = at; startIndex = at; delta = 0f; initialOffset = info.offset
+        val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id } ?: return
+        dragging = id; startIndex = order.indexOfFirst { it.id == id }; delta = 0f; initialOffset = info.offset
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
     fun drag(dy: Float) {
-        if (dragging == null) return
+        val id = dragging ?: return
         delta += dy
-        val held = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return
-        val top = held.offset + offset
-        val middle = top + held.size / 2f
-        val target = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index != index && middle.toInt() in it.offset..(it.offset + it.size) }
-            ?: return
-        if (target.index !in order.indices) return
-        order = order.toMutableList().apply { add(target.index, removeAt(index)) }
-        index = target.index
+        val held = held() ?: return
+        val middle = (held.offset + offset + held.size / 2f).toInt()
+        val target = list.layoutInfo.visibleItemsInfo.firstOrNull {
+            it.key != id && it.contentType == ENTRY && middle in it.offset..(it.offset + it.size)
+        } ?: return
+        val from = order.indexOfFirst { it.id == id }
+        val to = order.indexOfFirst { it.id == target.key }
+        if (from < 0 || to < 0) return
+        order = order.toMutableList().apply { add(to, removeAt(from)) }
         haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
     }
 
     /** Pixels per frame to scroll while the held row sits in an edge band; 0 elsewhere. */
     fun edgeSpeed(band: Float, maxPerFrame: Float): Float {
-        if (dragging == null) return 0f
         val info = list.layoutInfo
-        val held = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return 0f
+        val held = held() ?: return 0f
         val top = held.offset + offset
         val bottom = top + held.size
         return when {
@@ -195,8 +227,8 @@ internal class QueueReorder(private val list: LazyListState, private val haptics
     /** Drop: the held id and the id it now sits before, or null when nothing moved. */
     fun drop(): Pair<String, String?>? {
         val id = dragging ?: return null
-        val moved = index != startIndex
-        val result = if (moved) id to dropAnchor(order, index) { it.id } else null
+        val now = order.indexOfFirst { it.id == id }
+        val result = if (now != startIndex && now >= 0) id to dropAnchor(order, now) { it.id } else null
         haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
         dragging = null; delta = 0f
         return result
@@ -205,6 +237,12 @@ internal class QueueReorder(private val list: LazyListState, private val haptics
     fun cancel(entries: List<QueueEntry>) { dragging = null; delta = 0f; order = entries }
 }
 
+private const val ENTRY = "entry"
+
+/**
+ * The queue in the order it plays: what already played (dimmed), the current file, then "Playing next" (files added with
+ * Play next, newest first) and "Up next". It opens with the current file at its top.
+ */
 @Composable
 private fun QueueList(listen: ListenState, state: QueueState, language: String, modifier: Modifier) {
     val currentIndex = state.entries.indexOfFirst { it.id == state.currentId }
@@ -213,7 +251,7 @@ private fun QueueList(listen: ListenState, state: QueueState, language: String, 
     val reorder = remember(list) { QueueReorder(list, haptics).also { it.sync(state.entries) } }
     val entries by rememberUpdatedState(state.entries)
     SideEffect { reorder.sync(state.entries) }
-    // Opens with the playing file at the top; what already played sits above it.
+    // Opens with the playing file at the top; what already played sits above it (no heading comes before it).
     LaunchedEffect(list) { if (currentIndex > 0) list.scrollToItem(currentIndex) }
     val density = LocalDensity.current
     val dragging = reorder.dragging != null
@@ -237,21 +275,54 @@ private fun QueueList(listen: ListenState, state: QueueState, language: String, 
         }
         return
     }
-    LazyColumn(modifier.fillMaxWidth().testTag(LISTEN_QUEUE_TAG), state = list, contentPadding = PaddingValues(bottom = Space.xxl * 2)) {
-        itemsIndexed(reorder.order, key = { _, entry -> entry.id }, contentType = { _, _ -> "entry" }) { index, entry ->
-            val held = reorder.dragging == entry.id
-            QueueRow(entry, index, current = entry.id == state.currentId, played = currentIndex >= 0 && index < currentIndex, held = held,
-                reorder = reorder, listen = listen, entries = { entries }, language = language,
-                modifier = if (held) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = tween(100),
-                    placementSpec = androidx.compose.animation.core.spring(1f, 1400f, IntOffset.VisibilityThreshold)))
+    val order = reorder.order
+    val playing = order.indexOfFirst { it.id == state.currentId }
+    // "Playing next" is the unbroken run of Play next files right after the current one.
+    var runEnd = playing + 1
+    while (runEnd < order.size && order[runEnd].id in state.playingNext) runEnd++
+    val nextCount = runEnd - playing - 1
+    val laterCount = order.size - runEnd
+    val rowSpec = androidx.compose.animation.core.spring(1f, 1400f, IntOffset.VisibilityThreshold)
+    @Composable fun LazyItemScope.EntryRow(entry: QueueEntry, index: Int) {
+        val held = reorder.dragging == entry.id
+        QueueRow(entry, current = entry.id == state.currentId, played = playing >= 0 && index < playing, held = held,
+            playing = state.playWhenReady, reorder = reorder, listen = listen, entries = { entries },
+            modifier = if (held) Modifier.zIndex(1f) else Modifier.animateItem(fadeInSpec = null, fadeOutSpec = tween(100), placementSpec = rowSpec))
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val viewport = maxHeight
+        LazyColumn(Modifier.fillMaxSize().testTag(LISTEN_QUEUE_TAG), state = list) {
+            for (index in 0..playing.coerceAtMost(order.lastIndex)) {
+                val entry = order[index]
+                item(entry.id, ENTRY) { EntryRow(entry, index) }
+            }
+            if (nextCount > 0) item("group-next", GROUP) { GroupHeading(stringResource(R.string.listen_group_next, NezzelFormat.count(nextCount, language))) }
+            for (index in playing + 1 until runEnd) { val entry = order[index]; item(entry.id, ENTRY) { EntryRow(entry, index) } }
+            if (laterCount > 0 && playing >= 0) item("group-later", GROUP) { GroupHeading(stringResource(R.string.listen_group_later, NezzelFormat.count(laterCount, language))) }
+            for (index in runEnd until order.size) { val entry = order[index]; item(entry.id, ENTRY) { EntryRow(entry, index) } }
+            // Room under a short queue, so the current file can sit at the top even with files played above it, plus air
+            // for the Undo message. Estimated from the 64dp row; taller rows only leave a little more air.
+            item("end", "end") {
+                val rows = (order.size - playing.coerceAtLeast(0)) * 64 + (if (nextCount > 0) 48 else 0) + (if (laterCount > 0) 48 else 0)
+                Spacer(Modifier.fillMaxWidth().height(maxOf(viewport - rows.dp, Space.xxl * 2)).navigationBarsPadding())
+            }
         }
     }
 }
 
+private const val GROUP = "group"
+
+@Composable
+private fun GroupHeading(text: String) {
+    Text(text, Modifier.fillMaxWidth().heightIn(min = 48.dp).wrapContentHeight(Alignment.Bottom)
+        .padding(horizontal = Space.xl, vertical = Space.s).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun QueueRow(entry: QueueEntry, index: Int, current: Boolean, played: Boolean, held: Boolean, reorder: QueueReorder, listen: ListenState,
-                     entries: () -> List<QueueEntry>, language: String, modifier: Modifier) {
+private fun QueueRow(entry: QueueEntry, current: Boolean, played: Boolean, held: Boolean, playing: Boolean, reorder: QueueReorder,
+                     listen: ListenState, entries: () -> List<QueueEntry>, modifier: Modifier) {
     val title = rememberEntryTitle(entry.uri)
     val library = LocalListenLibrary.current
     val duration = remember(entry.uri, library) { library.find(entry.uri)?.durationMillis?.takeIf { it > 0 } }
@@ -306,14 +377,20 @@ private fun QueueRow(entry: QueueEntry, index: Int, current: Boolean, played: Bo
             EntryCover(entry.uri, 48.dp, 12.dp, Modifier.alpha(if (played) .6f else 1f))
             Column(Modifier.weight(1f).padding(horizontal = Space.m, vertical = Space.s).alpha(if (played) .6f else 1f),
                 verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                Text(NezzelFormat.firstStrong(title), style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(NezzelFormat.firstStrong(title), Modifier.fillMaxWidth(), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyLarge.copy(textDirection = titleDirection(title), textAlign = TextAlign.Start),
                     color = if (current) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
                 if (current || duration != null) Text(listOfNotNull(nowLabel.takeIf { current }, duration?.let(NezzelFormat::durationMillis)).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(textAlign = TextAlign.Start),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            }
+            // The playing row shows the equalizer where the others have their handle (it still lifts on a long press).
+            if (current) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_equalizer), null, Modifier.alpha(if (playing) 1f else .6f),
+                    tint = MaterialTheme.colorScheme.primary)
             }
             // The handle picks the row up at once (no long press); TalkBack uses Move up / Move down instead.
-            Box(Modifier.size(48.dp).pointerInput(entry.id) {
+            else Box(Modifier.size(48.dp).pointerInput(entry.id) {
                 detectDragGestures(onDragStart = { reorder.start(entry.id) }, onDragEnd = {
                     reorder.drop()?.let { (id, before) -> listen.move(id, before) }
                 }, onDragCancel = { reorder.cancel(entries()) }) { change, amount -> change.consume(); reorder.drag(amount.y) }

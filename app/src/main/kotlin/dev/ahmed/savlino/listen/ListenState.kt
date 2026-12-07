@@ -20,11 +20,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /** What a snackbar says; the screen turns it into words in the app's language. */
-enum class ListenMessage { PLAYS_NEXT, ADDED, REMOVED, CLOSED, FULL, FAILED }
+enum class ListenMessage { PLAYS_NEXT, ADDED, REMOVED, CLEARED, CLOSED, FULL, FAILED }
+
+/** Where the mini player's "closed" is kept, so a closed player stays closed after the app is gone; memory only by default. */
+interface ListenClosedFlag {
+    fun read(): Boolean
+    fun write(closed: Boolean)
+
+    class Memory(private var value: Boolean = false) : ListenClosedFlag {
+        override fun read() = value
+        override fun write(closed: Boolean) { value = closed }
+    }
+}
 
 /**
  * The app's side of the queue: the commands the screens send, each edit's Undo, and whether the mini player was closed.
- * One per app window; every edit is a single engine command, so the engine stays the only owner of the queue.
+ * One per app window; every edit is a single engine command whose result carries its own Undo, so the engine stays the
+ * only owner of the queue and a racing edit never changes what Undo takes back.
  */
 @Stable
 class ListenState(
@@ -33,56 +45,75 @@ class ListenState(
     /** Words for a message and for Undo; null keeps the message silent (tests). */
     private val words: (ListenMessage) -> String? = { null },
     private val undoLabel: () -> String? = { null },
+    private val closedFlag: ListenClosedFlag = ListenClosedFlag.Memory(),
 ) {
     val state get() = queue.state
     val snackbar = SnackbarHostState()
-    /** Closed by a swipe down: the queue stays, paused, and comes back with the next thing played. */
-    var closed by mutableStateOf(false); private set
+    /** Closed by a swipe down: the sound stopped and the bar stays away until something plays again, across launches too. */
+    var closed by mutableStateOf(closedFlag.read()); private set
     /** The queue sheet is open: Undo shows on the sheet instead of over the tabs. */
     var sheetOpen by mutableStateOf(false)
     private var message: Job? = null
 
     /** Something to show in the mini player. */
-    fun shows(state: QueueState) = !closed && state.currentId != null && state.entries.isNotEmpty()
+    fun shows(state: QueueState) = (!closed || state.isPlaying) && state.currentId != null && state.entries.isNotEmpty()
 
-    fun playAll(items: List<SavedMedia>, shuffle: Boolean) = scope.launch {
-        closed = false
-        report(queue.playAll(items, shuffle))
+    private fun markClosed(value: Boolean) {
+        if (closed == value) return
+        closed = value
+        closedFlag.write(value)
     }
 
-    /** Swipe or menu: right after the current file. With nothing queued it starts playing at once. */
+    /** Sound started some other way (a headset button, the notification): the bar comes back. */
+    fun playing() = markClosed(false)
+
+    /** Play all, Shuffle, or a tap on a file ([start] in [items]); [open] shows the player once it plays. */
+    fun playAll(items: List<SavedMedia>, shuffle: Boolean, start: Int = 0, open: Boolean = false) = scope.launch {
+        markClosed(false)
+        val result = queue.playAll(items, shuffle, start)
+        report(result)
+        if (open && result == QueueResult.OK) sheetOpen = true
+    }
+
+    /** Swipe or menu: right after the current file. With nothing playing it starts playing at once. */
     fun playNext(item: SavedMedia) = insert(item, next = true)
     fun addToQueue(item: SavedMedia) = insert(item, next = false)
 
     private fun insert(item: SavedMedia, next: Boolean) = scope.launch {
-        val before = queue.state.value
-        if (before.currentId == null || before.entries.isEmpty()) {
-            closed = false
+        if (queue.state.value.entries.isEmpty()) {
+            markClosed(false)
             report(queue.playAll(listOf(item), false))
             return@launch
         }
-        val known = before.entries.mapTo(HashSet()) { it.id }
-        val result = queue.addOrNext(item, next)
-        if (result != QueueResult.OK) return@launch report(result)
-        closed = false
-        val added = queue.state.value.entries.firstOrNull { it.id !in known } ?: return@launch
+        val edit = if (next) queue.playNext(item) else queue.addToQueue(item)
+        if (edit.result != QueueResult.OK) return@launch report(edit.result)
+        val added = edit.entries.single()
+        if (closed || queue.state.value.currentId == null) {
+            // Nothing was playing (the queue ran out, or the player was closed): the file plays now, and the
+            // files kept in the queue stay where they are.
+            markClosed(false)
+            if (queue.skipTo(added.id) == QueueResult.OK) report(queue.play())
+            return@launch
+        }
         show(if (next) ListenMessage.PLAYS_NEXT else ListenMessage.ADDED) { queue.remove(added.id) }
     }
 
-    private suspend fun QueueCommands.addOrNext(item: SavedMedia, next: Boolean) = if (next) playNext(item) else addToQueue(item)
-
-    /** Swipe toward end in the queue: gone at once, with Undo back into the same slot. */
+    /** Swipe toward end in the queue: gone at once, with Undo back into the slot it held. */
     fun remove(entry: QueueEntry) = scope.launch {
-        val index = queue.state.value.entries.indexOfFirst { it.id == entry.id }
-        if (index < 0) return@launch
-        if (queue.remove(entry.id) != QueueResult.OK) return@launch
-        show(ListenMessage.REMOVED) { queue.restore(entry, index) }
+        val edit = queue.remove(entry.id)
+        if (edit.result == QueueResult.OK) show(ListenMessage.REMOVED) { queue.restore(edit) }
+    }
+
+    /** Clear: everything after the current file, with Undo. */
+    fun clearUpNext() = scope.launch {
+        val edit = queue.clearUpNext()
+        if (edit.result == QueueResult.OK) show(ListenMessage.CLEARED) { queue.restore(edit) }
     }
 
     fun move(id: QueueEntryId, before: QueueEntryId?) = scope.launch { queue.move(id, before) }
 
     fun toggle() = scope.launch {
-        if (queue.state.value.playWhenReady) queue.pause() else report(queue.play())
+        if (queue.state.value.playWhenReady) queue.pause() else { markClosed(false); report(queue.play()) }
     }
 
     fun step(step: MiniStep) = scope.launch { if (step == MiniStep.NEXT) queue.next() else queue.previous() }
@@ -94,13 +125,13 @@ class ListenState(
         return if (step == MiniStep.NEXT) index < state.entries.lastIndex else index > 0
     }
 
-    /** Swipe down on the mini player: the sound stops and the bar goes, with Undo. Nothing is cleared. */
+    /** Swipe down on the mini player: the sound stops and the bar goes until something plays, with Undo. Nothing is cleared. */
     fun close() = scope.launch {
         val wasPlaying = queue.state.value.playWhenReady
-        queue.pause()
-        closed = true
+        markClosed(true)
+        queue.stop()
         show(ListenMessage.CLOSED) {
-            closed = false
+            markClosed(false)
             if (wasPlaying) queue.play()
         }
     }
@@ -108,11 +139,12 @@ class ListenState(
     /** A tap on a queue row: that file plays from its start. */
     fun jumpTo(id: QueueEntryId) = scope.launch {
         if (queue.state.value.currentId == id) return@launch
+        markClosed(false)
         if (queue.skipTo(id) == QueueResult.OK && !queue.state.value.playWhenReady) report(queue.play())
     }
 
     /** A video handed over by Listen: the bar shows again even if it was closed before. */
-    fun listened() { closed = false }
+    fun listened() = markClosed(false)
 
     private fun report(result: QueueResult) {
         when (result) {

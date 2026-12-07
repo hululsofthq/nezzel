@@ -32,6 +32,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import dev.ahmed.savlino.R
 import dev.ahmed.savlino.downloads.SavedMediaKind
@@ -92,14 +93,32 @@ internal fun rememberListenProgress(state: QueueState): ListenProgress {
 }
 
 /**
- * A thin progress line on the top edge. Players keep the line left to right in either language (the timeline is not
- * mirrored), so it always grows from the left.
+ * A thin progress line, on the top edge or the [bottom] one, [inset] from both sides with round ends. Players keep the
+ * line left to right in either language (the timeline is not mirrored), so it always grows from the left.
  */
-internal fun Modifier.progressLine(progress: ListenProgress, color: Color, track: Color, height: Dp = 2.dp) = drawBehind {
+internal fun Modifier.progressLine(progress: ListenProgress, color: Color, track: Color, height: Dp = 2.dp, inset: Dp = 0.dp,
+                                   bottom: Boolean = false) = drawBehind {
     val h = height.toPx()
-    drawRect(track, Offset.Zero, Size(size.width, h))
-    drawRect(color, Offset.Zero, Size(size.width * progress.value, h))
+    val side = inset.toPx()
+    val y = if (bottom) size.height - h else 0f
+    val width = size.width - side * 2
+    val corner = androidx.compose.ui.geometry.CornerRadius(h / 2)
+    drawRoundRect(track, Offset(side, y), Size(width, h), corner)
+    drawRoundRect(color, Offset(side, y), Size(width * progress.value, h), corner)
 }
 
 @Composable
 internal fun isRtl() = LocalLayoutDirection.current == LayoutDirection.Rtl
+
+/**
+ * A title's own direction, from its first strong letter. [TextDirection.Content] can't see through the isolate that
+ * [dev.ahmed.savlino.locale.NezzelFormat.firstStrong] wraps a title in, so an Arabic title in an English row would be laid
+ * out left to right and cut on the wrong side; with this, its lines and its "…" sit right, aligned to its own start.
+ */
+fun titleDirection(value: String): TextDirection {
+    for (char in value) when (Character.getDirectionality(char)) {
+        Character.DIRECTIONALITY_LEFT_TO_RIGHT -> return TextDirection.Ltr
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT, Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC -> return TextDirection.Rtl
+    }
+    return TextDirection.Content
+}

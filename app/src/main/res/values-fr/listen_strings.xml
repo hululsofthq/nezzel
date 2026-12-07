@@ -20,7 +20,7 @@
     <string name="listen_queue">File d\'attente</string>
     <string name="listen_now">En cours</string>
     <string name="listen_nothing_next">Rien après</string>
-    <string name="listen_nothing_next_body">Dans Téléchargements, glissez un audio vers la gauche pour le lire ensuite</string>
+    <string name="listen_nothing_next_body">Dans Téléchargements, glissez un fichier vers la gauche pour le lire ensuite</string>
     <string name="listen_listen_description">Écouter le son seulement</string>
     <string name="listen_no_sound">Cette vidéo n\'a pas de son</string>
     <string name="listen_playing">En lecture : %1$s, %2$s</string>
@@ -31,4 +31,16 @@
     <string name="listen_move_down">Descendre</string>
     <string name="listen_remove">Retirer de la file</string>
     <string name="listen_drag">Glisser pour réordonner</string>
+    <string name="filter_audio">Audio</string>
+    <string name="listen_clear">Vider</string>
+    <string name="listen_cleared">File vidée</string>
+    <plurals name="listen_count">
+        <item quantity="one">%1$s titre</item>
+        <item quantity="many">%1$s titres</item>
+        <item quantity="other">%1$s titres</item>
+    </plurals>
+    <string name="listen_hours_minutes">%1$s h %2$s</string>
+    <string name="listen_minutes">%1$s min</string>
+    <string name="listen_group_next">Juste après · %1$s</string>
+    <string name="listen_group_later">Ensuite · %1$s</string>
 </resources>

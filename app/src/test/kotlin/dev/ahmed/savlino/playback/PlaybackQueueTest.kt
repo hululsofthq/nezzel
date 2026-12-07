@@ -69,8 +69,8 @@ class PlaybackQueueTest {
         val (queue, player) = startQueue()
         assertEquals(QueueResult.OK, queue.playAll(listOf(savedAudio(1), savedAudio(2))))
         val first = queue.state.value.currentId
-        assertEquals(QueueResult.OK, queue.playNext(savedAudio(2)))
-        assertEquals(QueueResult.OK, queue.addToQueue(savedAudio(3)))
+        assertEquals(QueueResult.OK, queue.playNext(savedAudio(2)).result)
+        assertEquals(QueueResult.OK, queue.addToQueue(savedAudio(3)).result)
         val entries = queue.state.value.entries
         assertEquals(listOf(1, 2, 2, 3).map { savedAudio(it).uri }, entries.map { it.uri })
         assertEquals(4, entries.map { it.id }.toSet().size)
@@ -87,7 +87,7 @@ class PlaybackQueueTest {
         assertEquals(QueueResult.OK, queue.previous())
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(first, queue.state.value.currentId)
-        assertEquals(QueueResult.OK, queue.remove(first!!))
+        assertEquals(QueueResult.OK, queue.remove(first!!).result)
         assertEquals(entries[2].id, queue.state.value.currentId)
         assertTrue(player.isPlaying)
         assertEquals(QueueResult.OK, queue.clear())
@@ -100,14 +100,15 @@ class PlaybackQueueTest {
         assertEquals(QueueResult.OK, queue.playAll((1..3).map(::savedAudio)))
         val entries = queue.state.value.entries
         player.at(9_000)
-        assertEquals(QueueResult.OK, queue.remove(entries[1].id))
-        assertEquals(QueueResult.OK, queue.restore(entries[1], 1))
+        val removed = queue.remove(entries[1].id)
+        assertEquals(QueueEdit(QueueResult.OK, listOf(entries[1]), 1), removed)
+        assertEquals(QueueResult.OK, queue.restore(removed))
         assertEquals(entries, queue.state.value.entries)
         assertEquals(entries[0].id, queue.state.value.currentId)
         assertEquals(9_000L, player.currentPosition)
         assertEquals(3, player.mediaItemCount)
         // Twice is a stale undo, not a duplicate.
-        assertEquals(QueueResult.STALE_ENTRY, queue.restore(entries[1], 1))
+        assertEquals(QueueResult.STALE_ENTRY, queue.restore(removed))
         // A tap on a queue row plays that entry from its start.
         assertEquals(QueueResult.OK, queue.skipTo(entries[2].id))
         shadowOf(Looper.getMainLooper()).idle()
@@ -118,9 +119,9 @@ class PlaybackQueueTest {
         val (single) = startQueue(File(temp.root, "single.json"))
         assertEquals(QueueResult.OK, single.playAll(listOf(savedAudio(4))))
         val only = single.state.value.entries.single()
-        assertEquals(QueueResult.OK, single.remove(only.id))
+        val gone = single.remove(only.id)
         assertTrue(single.state.value.entries.isEmpty())
-        assertEquals(QueueResult.OK, single.restore(only, 7))
+        assertEquals(QueueResult.OK, single.restore(gone.copy(index = 7)))
         assertEquals(listOf(only), single.state.value.entries)
         assertEquals(only.id, single.state.value.currentId)
         assertFalse(single.state.value.isPlaying)
@@ -133,7 +134,7 @@ class PlaybackQueueTest {
         assertEquals(QueueResult.OK, queue.playAll(inputs, shuffle = true))
         assertEquals(inputs.map { it.uri }.toSet(), queue.state.value.entries.map { it.uri }.toSet())
         assertEquals(500, player.mediaItemCount)
-        assertEquals(QueueResult.FULL, queue.addToQueue(savedAudio(501)))
+        assertEquals(QueueResult.FULL, queue.addToQueue(savedAudio(501)).result)
         assertEquals(QueueResult.OK, queue.next())
         shadowOf(Looper.getMainLooper()).idle()
         player.at(31_250)
@@ -195,6 +196,79 @@ class PlaybackQueueTest {
         scheduler.advance(0)
         assertEquals(PlaybackState.Ended, queue.state.value.playback)
         assertFalse(player.isPlaying)
+    }
+
+    @Test fun playingNextGroupLivesInTheEngineAndSurvivesARestart() = queueTest {
+        val file = File(temp.root, "next.json")
+        val (queue, player) = startQueue(file)
+        assertEquals(QueueResult.OK, queue.playAll((1..4).map(::savedAudio), start = 1))
+        val list = queue.state.value.entries
+        assertEquals(list[1].id, queue.state.value.currentId)
+        assertEquals(savedAudio(2).uri, player.currentMediaItem?.localConfiguration?.uri)
+        val a = queue.playNext(savedAudio(7)).entries.single()
+        val b = queue.playNext(savedAudio(8)).entries.single()
+        // Newest first, right after the current file; Add to queue is not part of the group.
+        assertEquals(listOf(list[0], list[1], b, a), queue.state.value.entries.take(4))
+        queue.addToQueue(savedAudio(9))
+        assertEquals(setOf(a.id, b.id), queue.state.value.playingNext)
+        // Moved by hand: out of the group. Played: out too.
+        assertEquals(QueueResult.OK, queue.move(a.id, null))
+        assertEquals(setOf(b.id), queue.state.value.playingNext)
+        queue.pause()
+        queue.detach()
+        val (restored) = startQueue(file)
+        restored.pause()
+        assertEquals(setOf(b.id), restored.state.value.playingNext)
+        assertEquals(QueueResult.OK, restored.next())
+        assertEquals(b.id, restored.state.value.currentId)
+        assertTrue(restored.state.value.playingNext.isEmpty())
+    }
+
+    @Test fun clearTakesWhatFollowsTheCurrentFileAndUndoPutsItAllBack() = queueTest {
+        val (queue, player) = startQueue()
+        assertEquals(QueueResult.OK, queue.playAll((1..5).map(::savedAudio), start = 1))
+        val list = queue.state.value.entries
+        val next = queue.playNext(savedAudio(6)).entries.single()
+        val full = queue.state.value.entries
+        val cleared = queue.clearUpNext()
+        assertEquals(QueueResult.OK, cleared.result)
+        assertEquals(list.take(2), queue.state.value.entries)
+        assertEquals(2, player.mediaItemCount)
+        assertEquals(list[1].id, queue.state.value.currentId)
+        assertEquals(QueueResult.OK, queue.restore(cleared))
+        assertEquals(full, queue.state.value.entries)
+        assertEquals(setOf(next.id), queue.state.value.playingNext)
+        // Nothing after the current file: nothing to clear.
+        queue.skipTo(full.last().id)
+        assertEquals(QueueResult.EMPTY, queue.clearUpNext().result)
+    }
+
+    @Test fun afterANaturalEndInsertsKeepTheQueueAndStopKeepsItPaused() = queueTest {
+        val scheduler = ManualPlaybackScheduler()
+        val (queue, player) = startQueue(scheduler = scheduler)
+        assertEquals(QueueResult.OK, queue.playAll((1..2).map(::savedAudio)))
+        val list = queue.state.value.entries
+        assertEquals(QueueResult.OK, queue.next())
+        shadowOf(Looper.getMainLooper()).idle()
+        player.end()
+        shadowOf(Looper.getMainLooper()).idle()
+        scheduler.advance(0)
+        assertEquals(list, queue.state.value.entries)
+        assertNull(queue.state.value.currentId)
+        // Play next with nothing current goes after what already played, never in front of it.
+        val added = queue.playNext(savedAudio(3))
+        assertEquals(2, added.index)
+        assertEquals(list + added.entries, queue.state.value.entries)
+
+        // Close: the sound stops and the service goes, the queue stays where it was for the next Play.
+        val (live, livePlayer) = startQueue(File(temp.root, "stop.json"))
+        assertEquals(QueueResult.OK, live.playAll((1..3).map(::savedAudio)))
+        livePlayer.at(4_000)
+        assertEquals(QueueResult.OK, live.stop())
+        assertFalse(livePlayer.isPlaying)
+        assertEquals(3, live.state.value.entries.size)
+        assertEquals(4_000L, live.state.value.positionMs)
+        assertNotNull(live.state.value.currentId)
     }
 
     private fun startQueue(

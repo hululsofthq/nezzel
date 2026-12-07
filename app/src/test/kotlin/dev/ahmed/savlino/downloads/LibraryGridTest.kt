@@ -347,7 +347,7 @@ class LibraryPolishUiTest {
     @Test fun filterResetsWhenScreenIsLaunchedAgain() = fixture { repo, provider ->
         provider.insertRow(2, "audio/mpeg", 200)
         screen(repo.query(), repo) { a ->
-            click(a, app.getString(R.string.audio_group))
+            click(a, app.getString(R.string.filter_audio))
             assertFalse(texts(nodes(a)).contains(NezzelFormat.firstStrong("Saved 1")))
         }
         screen(repo.query(), repo) { a ->

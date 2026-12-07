@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import dev.ahmed.savlino.downloads.SavedMedia
 import dev.ahmed.savlino.playback.QueueCommands
 import dev.ahmed.savlino.playback.QueueEntry
+import dev.ahmed.savlino.playback.QueueEdit
 import dev.ahmed.savlino.playback.QueueEntryId
 import dev.ahmed.savlino.playback.QueueResult
 import dev.ahmed.savlino.playback.QueueState
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -112,6 +114,68 @@ class ListenTest {
         assertTrue(queue.state.value.playWhenReady)
     }
 
+    @Test fun concurrentInsertsAndRemovesUndoExactlyTheirOwnEdit() = runTest {
+        val queue = FakeQueue()
+        val listen = listenState(queue)
+        listen.playAll((1..3).map(::savedAudio), shuffle = false); runCurrent()
+        // Both commands start from the same queue before either lands: Undo of the second must not take the first's file.
+        listen.playNext(savedAudio(9)); listen.addToQueue(savedAudio(8)); runCurrent()
+        assertEquals(listOf(1, 9, 2, 3, 8).map { savedAudio(it).uri }, queue.uris())
+        listen.undoForTest(); runCurrent()
+        assertEquals(listOf(1, 9, 2, 3).map { savedAudio(it).uri }, queue.uris())
+
+        // Remove: the slot is the one the engine took it from, even with a move landing between the tap and the remove.
+        val second = queue.state.value.entries[2]
+        queue.beforeRemove = { queue.state.value = queue.state.value.copy(entries = queue.state.value.entries.let { listOf(it[3]) + it.dropLast(1) }) }
+        listen.remove(second); runCurrent()
+        queue.beforeRemove = {}
+        listen.undoForTest(); runCurrent()
+        // Rotated to the last slot before the remove landed: Undo puts it back there, not where it was at the tap.
+        assertEquals(3, queue.state.value.entries.indexOf(second))
+    }
+
+    @Test fun afterTheQueueRanOutPlayNextKeepsItAndPlaysTheNewFile() = runTest {
+        val queue = FakeQueue()
+        val listen = listenState(queue)
+        listen.playAll((1..2).map(::savedAudio), shuffle = false); runCurrent()
+        // Natural end: the engine keeps the files and clears the current one.
+        queue.state.value = queue.state.value.copy(currentId = null, playWhenReady = false, isPlaying = false)
+        listen.playNext(savedAudio(5)); runCurrent()
+        assertEquals(listOf(1, 2, 5).map { savedAudio(it).uri }, queue.uris())
+        assertEquals(queue.state.value.entries.last().id, queue.state.value.currentId)
+        assertTrue(queue.state.value.playWhenReady)
+    }
+
+    @Test fun aClosedPlayerStaysClosedAcrossLaunchesUntilSomethingPlays() = runTest {
+        val queue = FakeQueue()
+        val flag = ListenClosedFlag.Memory()
+        val listen = ListenState(queue, backgroundScope, closedFlag = flag)
+        listen.playAll((1..3).map(::savedAudio), shuffle = false); runCurrent()
+        listen.close(); runCurrent()
+        assertTrue(queue.stopped)
+        assertTrue(flag.read())
+        // The process is gone; the saved queue comes back paused, the bar does not.
+        val relaunched = ListenState(queue, backgroundScope, closedFlag = flag)
+        assertEquals(3, queue.state.value.entries.size)
+        assertFalse(relaunched.shows(queue.state.value))
+        relaunched.toggle(); runCurrent()
+        assertTrue(relaunched.shows(queue.state.value))
+        assertFalse(flag.read())
+    }
+
+    @Test fun clearTakesWhatComesAfterTheCurrentFileWithUndo() = runTest {
+        val queue = FakeQueue()
+        val listen = listenState(queue)
+        listen.playAll((1..4).map(::savedAudio), shuffle = false, start = 1); runCurrent()
+        val before = queue.state.value.entries
+        assertEquals(before[1].id, queue.state.value.currentId)
+        listen.clearUpNext(); runCurrent()
+        assertEquals(before.take(2), queue.state.value.entries)
+        assertEquals("CLEARED", listen.snackbar.currentSnackbarData?.visuals?.message)
+        listen.undoForTest(); runCurrent()
+        assertEquals(before, queue.state.value.entries)
+    }
+
     @Test fun downloadsRowPlaysNextOnlyTowardStartInEitherLanguage() {
         var plays = 0
         var direction by androidx.compose.runtime.mutableStateOf(LayoutDirection.Ltr)
@@ -134,33 +198,56 @@ class ListenTest {
         ListenState(queue, backgroundScope, words = { it.name }, undoLabel = { "Undo" })
 }
 
-/** The engine's queue rules for one list, enough for the screen's commands and their Undo. */
+/** The engine's queue rules for one list, enough for the screen's commands and their Undo. Each edit yields first, like the real one. */
 private class FakeQueue : QueueCommands {
     override val state = MutableStateFlow(QueueState())
     private var next = 0
+    var stopped = false
+    var beforeRemove: () -> Unit = {}
     fun uris() = state.value.entries.map { it.uri }
     private fun entry(item: SavedMedia) = QueueEntry("e${next++}", item.uri)
     private fun edit(entries: List<QueueEntry>, current: QueueEntryId? = state.value.currentId) {
         state.value = state.value.copy(entries = entries, currentId = current)
     }
-    override suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean): QueueResult {
+    override suspend fun playAll(items: List<SavedMedia>, shuffle: Boolean, start: Int): QueueResult {
         val entries = items.map(::entry)
-        state.value = QueueState(entries, entries.first().id, playWhenReady = true, isPlaying = true)
+        state.value = QueueState(entries, entries[start].id, playWhenReady = true, isPlaying = true)
         return QueueResult.OK
     }
-    override suspend fun playNext(item: SavedMedia): QueueResult {
-        val at = state.value.entries.indexOfFirst { it.id == state.value.currentId } + 1
-        edit(state.value.entries.toMutableList().apply { add(at, entry(item)) }); return QueueResult.OK
+    private suspend fun insert(item: SavedMedia, at: () -> Int): QueueEdit {
+        yield()
+        val index = at()
+        val added = entry(item)
+        edit(state.value.entries.toMutableList().apply { add(index, added) })
+        return QueueEdit(QueueResult.OK, listOf(added), index)
     }
-    override suspend fun addToQueue(item: SavedMedia): QueueResult { edit(state.value.entries + entry(item)); return QueueResult.OK }
+    override suspend fun playNext(item: SavedMedia) = insert(item) {
+        state.value.entries.indexOfFirst { it.id == state.value.currentId }.let { if (it < 0) state.value.entries.size else it + 1 }
+    }
+    override suspend fun addToQueue(item: SavedMedia) = insert(item) { state.value.entries.size }
     override suspend fun move(id: QueueEntryId, before: QueueEntryId?): QueueResult = QueueResult.OK
-    override suspend fun remove(id: QueueEntryId): QueueResult { edit(state.value.entries.filter { it.id != id }); return QueueResult.OK }
-    override suspend fun restore(entry: QueueEntry, index: Int): QueueResult {
-        edit(state.value.entries.toMutableList().apply { add(index.coerceIn(0, size), entry) }); return QueueResult.OK
+    override suspend fun remove(id: QueueEntryId): QueueEdit {
+        yield()
+        beforeRemove()
+        val index = state.value.entries.indexOfFirst { it.id == id }
+        if (index < 0) return QueueEdit(QueueResult.STALE_ENTRY)
+        val gone = state.value.entries[index]
+        edit(state.value.entries.filter { it.id != id })
+        return QueueEdit(QueueResult.OK, listOf(gone), index)
     }
-    override suspend fun play(): QueueResult { state.value = state.value.copy(playWhenReady = true); return QueueResult.OK }
-    override suspend fun pause(): QueueResult { state.value = state.value.copy(playWhenReady = false); return QueueResult.OK }
+    override suspend fun clearUpNext(): QueueEdit {
+        val at = state.value.entries.indexOfFirst { it.id == state.value.currentId }
+        val gone = state.value.entries.drop(at + 1)
+        edit(state.value.entries.take(at + 1))
+        return QueueEdit(QueueResult.OK, gone, at + 1)
+    }
+    override suspend fun restore(edit: QueueEdit): QueueResult {
+        edit(state.value.entries.toMutableList().apply { addAll(edit.index.coerceIn(0, size), edit.entries) }); return QueueResult.OK
+    }
+    override suspend fun stop(): QueueResult { stopped = true; state.value = state.value.copy(playWhenReady = false, isPlaying = false); return QueueResult.OK }
+    override suspend fun play(): QueueResult { state.value = state.value.copy(playWhenReady = true, isPlaying = true); return QueueResult.OK }
+    override suspend fun pause(): QueueResult { state.value = state.value.copy(playWhenReady = false, isPlaying = false); return QueueResult.OK }
     override suspend fun next(): QueueResult = QueueResult.OK
     override suspend fun previous(): QueueResult = QueueResult.OK
-    override suspend fun skipTo(id: QueueEntryId): QueueResult = QueueResult.OK
+    override suspend fun skipTo(id: QueueEntryId): QueueResult { state.value = state.value.copy(currentId = id); return QueueResult.OK }
 }
