@@ -49,6 +49,18 @@ internal data class GridLine(val items: List<SavedMedia>) { val key get() = "gri
 /** Tiles fill rows of [columns] in list order. */
 internal fun gridLines(entries: List<SavedMedia>, columns: Int = 3): List<GridLine> = entries.chunked(columns).map(::GridLine)
 
+/** LazyColumn index of [uri]'s row or grid line within [groups] after [lead] leading items, or -1 if absent. */
+internal fun savedItemIndex(groups: Map<out java.time.LocalDate?, List<SavedMedia>>, grid: Boolean, lead: Int, uri: android.net.Uri): Int {
+    var index = lead
+    for ((date, entries) in groups) {
+        if (date != null) index++
+        val at = entries.indexOfFirst { it.uri == uri }
+        if (at >= 0) return index + if (grid) at / 3 else at
+        index += if (grid) gridLines(entries).size else entries.size
+    }
+    return -1
+}
+
 /** Images, videos and audio open in Nezzel's viewer (audio plays over its cover); unknown files go to the phone's own app. */
 internal val SavedMedia.inViewer get() = kind == SavedMediaKind.IMAGE || kind == SavedMediaKind.VIDEO || kind == SavedMediaKind.AUDIO
 
@@ -140,7 +152,8 @@ private fun GridTile(item: SavedMedia, language: String, selecting: Boolean, sel
 /** The viewer over the current filter's images and videos, opened at [uri]; [all] is the whole library, filters aside. */
 @Composable
 internal fun LibraryViewer(filtered: List<SavedMedia>, all: List<SavedMedia>, uri: String, language: String, onClose: () -> Unit,
-                           onShare: (SavedMedia) -> Unit, onOpenWith: (SavedMedia) -> Unit) {
+                           onShare: (SavedMedia) -> Unit, onOpenWith: (SavedMedia) -> Unit,
+                           onPageClosed: (android.net.Uri) -> Unit = {}) {
     val pages = remember(filtered) { viewerItems(filtered) }
     val library = remember(all) { all.mapTo(HashSet()) { it.uri } }
     // Coming back to the app reloads the library, and for a moment the opened file can be missing from it. The start
@@ -152,5 +165,5 @@ internal fun LibraryViewer(filtered: List<SavedMedia>, all: List<SavedMedia>, ur
     if (pages.isEmpty()) LaunchedEffect(Unit) { onClose() }
     fun find(page: ViewerItem) = filtered.firstOrNull { it.uri == page.uri }
     MediaViewer(pages, start, language, onClose, onShare = { page -> find(page)?.let(onShare) }, onOpenWith = { page -> find(page)?.let(onOpenWith) },
-        library = library)
+        library = library, onPageClosed = { index -> pages.getOrNull(index)?.let { onPageClosed(it.uri) } })
 }

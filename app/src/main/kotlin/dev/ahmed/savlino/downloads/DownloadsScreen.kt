@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -146,6 +147,7 @@ fun DownloadsScreen(
     completed: kotlinx.coroutines.flow.Flow<DownloadProgress>? = null,
     /** "View files" after a batch: show Saved with every file, whatever tab was remembered. */
     openSaved: Boolean = false, onSavedShown: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { AppPreferences(context) }
@@ -158,7 +160,6 @@ fun DownloadsScreen(
     val scope = rememberCoroutineScope()
     var search by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    val listState = rememberLazyListState()
     var deletingUri by rememberSaveable { mutableStateOf<String?>(null) }
     val saved = libraryLoad.lastSuccessfulRows.orEmpty()
     val deleting = saved.find { it.uri.toString() == deletingUri }
@@ -260,6 +261,29 @@ fun DownloadsScreen(
     }
     // Results replace the list in place; start them at the top so a filtered list never opens mid-scroll.
     LaunchedEffect(query) { if (search && query.isNotEmpty()) listState.scrollToItem(0) }
+    var reveal by remember { mutableStateOf<android.net.Uri?>(null) }
+    val lead = listOf(libraryLoad !is LibraryLoadState.Ready, offer.card && !selecting && !search, filters.isNotEmpty()).count { it }
+    val currentGroups by rememberUpdatedState(groups)
+    val currentGrid by rememberUpdatedState(view.grid)
+    val currentLead by rememberUpdatedState(lead)
+    val currentReduced by rememberUpdatedState(reduced)
+    val currentTab by rememberUpdatedState(current)
+    // The viewer closed on a file out of view: bring its row or tile in (glide when near, jump when far).
+    LaunchedEffect(listState) {
+        snapshotFlow { reveal }.collect { uri ->
+            if (uri == null) return@collect
+            reveal = null
+            if (currentTab != DownloadsTab.SAVED) return@collect
+            val target = savedItemIndex(currentGroups, currentGrid, currentLead, uri)
+            if (target < 0) return@collect
+            val info = listState.layoutInfo
+            val shown = info.visibleItemsInfo.firstOrNull { it.index == target }
+            val whole = shown != null && shown.offset >= info.viewportStartOffset && shown.offset + shown.size <= info.viewportEndOffset
+            if (whole) return@collect
+            val near = kotlin.math.abs(target - listState.firstVisibleItemIndex) <= info.visibleItemsInfo.size * 2
+            if (near && !currentReduced) listState.animateScrollToItem(target) else listState.scrollToItem(target)
+        }
+    }
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }, topBar = { Column {
         if (selecting) SelectionHeader(selected.size, language, selectionBusy, clearSelection, selected.size == filtered.size,
             { selectedUris = if (selected.size == filtered.size) emptySet() else filtered.map { it.uri.toString() }.toSet() }, { onShareSelected(selected) }, {
@@ -438,7 +462,7 @@ fun DownloadsScreen(
             }
         }
     }
-    viewingUri?.let { LibraryViewer(filtered, saved, it, language, { viewingUri = null }, onShare, onOpenWith) }
+    viewingUri?.let { LibraryViewer(filtered, saved, it, language, { viewingUri = null }, onShare, onOpenWith, onPageClosed = { uri -> reveal = uri }) }
     saved.find { it.uri.toString() == renamingUri }?.let { item ->
         SavedRenameDialog(item, onDismiss = { renamingUri = null }, onRename = { name ->
             val finalName = withContext(Dispatchers.IO) { repository.rename(item.uri, name) }

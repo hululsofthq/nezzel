@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -75,11 +76,12 @@ class LibraryGridTest {
     }
 
     private var opened = mutableListOf<SavedMedia>()
-    private fun show(items: List<SavedMedia>) {
+    private fun show(items: List<SavedMedia>, listState: LazyListState = LazyListState()) {
         activity.setContent {
             NezzelTheme(ThemePref.Light, false) {
                 CompositionLocalProvider(LocalMediaPictures provides MediaPictures { _, _, _ -> Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888) }) {
-                    DownloadsScreen(emptyList(), "en", {}, {}, { opened += it }, {}, {}, null, {}, {}, libraryLoad = LibraryLoadState.Ready(items))
+                    DownloadsScreen(emptyList(), "en", {}, {}, { opened += it }, {}, {}, null, {}, {},
+                        libraryLoad = LibraryLoadState.Ready(items), listState = listState)
                 }
             }
         }
@@ -113,6 +115,86 @@ class LibraryGridTest {
         // The music screen shows Play, or its failure card when the JVM can't decode the fixture: either way, inside the viewer.
         assertTrue(compose.onAllNodesWithContentDescription(s(R.string.viewer_play)).fetchSemanticsNodes().isNotEmpty() ||
             compose.onAllNodesWithText(s(R.string.viewer_retry)).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test fun savedItemIndexMapsGroupsInGridAndListAndReturnsNegativeWhenAbsent() {
+        val day1 = java.time.LocalDate.of(2026, 12, 7)
+        val day2 = java.time.LocalDate.of(2026, 12, 6)
+        val a = (1..4).map { media(it, "A$it.jpg", "image/jpeg") }
+        val b = (5..9).map { media(it, "B$it.jpg", "image/jpeg") }
+        val dated = linkedMapOf<java.time.LocalDate?, List<SavedMedia>>(day1 to a, day2 to b)
+        assertEquals(2, savedItemIndex(dated, grid = true, lead = 1, a[0].uri))
+        assertEquals(2, savedItemIndex(dated, grid = true, lead = 1, a[2].uri))
+        assertEquals(3, savedItemIndex(dated, grid = true, lead = 1, a[3].uri))
+        assertEquals(5, savedItemIndex(dated, grid = true, lead = 1, b[0].uri))
+        assertEquals(6, savedItemIndex(dated, grid = true, lead = 1, b[3].uri))
+        assertEquals(2, savedItemIndex(dated, grid = false, lead = 1, a[0].uri))
+        assertEquals(5, savedItemIndex(dated, grid = false, lead = 1, a[3].uri))
+        assertEquals(7, savedItemIndex(dated, grid = false, lead = 1, b[0].uri))
+        assertEquals(10, savedItemIndex(dated, grid = false, lead = 1, b[3].uri))
+        val flat = linkedMapOf<java.time.LocalDate?, List<SavedMedia>>(null to (a + b))
+        assertEquals(1, savedItemIndex(flat, grid = true, lead = 0, a[3].uri))
+        assertEquals(3, savedItemIndex(flat, grid = false, lead = 0, a[3].uri))
+        assertEquals(-1, savedItemIndex(dated, grid = true, lead = 1, Uri.parse("content://media/external/downloads/999")))
+    }
+
+    @Test fun closingViewerOnOffscreenItemBringsItsTileIntoViewInGrid() {
+        val many = (1..27).map { media(it, "Photo %02d.jpg".format(Locale.US, it), "image/jpeg") }
+        val listState = LazyListState()
+        show(many, listState)
+        compose.onNodeWithContentDescription(s(R.string.library_show_grid)).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Photo 22", substring = true) and hasClickAction()).assertIsNotDisplayed()
+        compose.onNode(hasContentDescription("Photo 01", substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        for (page in 1 until 22) {
+            compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "$page", "27")).performTouchInput { swipeLeft() }
+            compose.waitForIdle()
+        }
+        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "22", "27")).assertIsDisplayed()
+        compose.onNodeWithContentDescription(s(R.string.viewer_close)).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Photo 22", substring = true) and hasClickAction()).assertIsDisplayed()
+        assertTrue(listState.firstVisibleItemIndex > 0)
+    }
+
+    @Test fun closingViewerOnVisibleTileLeavesFirstVisibleIndexUnchanged() {
+        val many = (1..27).map { media(it, "Photo %02d.jpg".format(Locale.US, it), "image/jpeg") }
+        val listState = LazyListState()
+        show(many, listState)
+        compose.onNodeWithContentDescription(s(R.string.library_show_grid)).performClick()
+        compose.waitForIdle()
+        val before = listState.firstVisibleItemIndex
+        assertEquals(0, before)
+        compose.onNode(hasContentDescription("Photo 01", substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        for (page in 1 until 4) {
+            compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "$page", "27")).performTouchInput { swipeLeft() }
+            compose.waitForIdle()
+        }
+        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "4", "27")).assertIsDisplayed()
+        compose.onNodeWithContentDescription(s(R.string.viewer_close)).performClick()
+        compose.waitForIdle()
+        assertEquals(before, listState.firstVisibleItemIndex)
+        compose.onNode(hasContentDescription("Photo 04", substring = true) and hasClickAction()).assertIsDisplayed()
+    }
+
+    @Test fun closingViewerOnOffscreenItemBringsItsRowIntoViewInList() {
+        val many = (1..20).map { media(it, "Photo %02d.jpg".format(Locale.US, it), "image/jpeg") }
+        val listState = LazyListState()
+        show(many, listState)
+        compose.onNode(hasText("Photo 15", substring = true) and hasClickAction()).assertIsNotDisplayed()
+        compose.onNode(hasText("Photo 01", substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        for (page in 1 until 15) {
+            compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "$page", "20")).performTouchInput { swipeLeft() }
+            compose.waitForIdle()
+        }
+        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_image_n, "15", "20")).assertIsDisplayed()
+        compose.onNodeWithContentDescription(s(R.string.viewer_close)).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("Photo 15", substring = true) and hasClickAction()).assertIsDisplayed()
+        assertTrue(listState.firstVisibleItemIndex > 0)
     }
 }
 
