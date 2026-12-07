@@ -125,7 +125,7 @@ import dev.ahmed.savlino.viewer.MediaPictures
 import dev.ahmed.savlino.viewer.MediaViewer
 import dev.ahmed.savlino.viewer.ViewerIntents
 import dev.ahmed.savlino.viewer.ViewerItem
-import dev.ahmed.savlino.viewer.viewerStart
+import dev.ahmed.savlino.viewer.rememberViewerStart
 
 /**
  * The Statuses tab: explainer and one folder grant, then a grid of statuses the person already opened in WhatsApp.
@@ -1152,7 +1152,7 @@ private fun StatusViewer(state: StatusesState, opened: StatusItem, media: Status
     val context = LocalContext.current
     val items = state.previewItems
     val pages = remember(items) { items.map { ViewerItem(it.uri, it.isVideo, it.mimeType, timeMillis = it.lastModifiedMillis, shareable = !it.archived) } }
-    val start = remember(opened.uri, pages.any { it.uri == opened.uri }) { viewerStart(pages, opened.uri) }
+    val start = rememberViewerStart(pages, opened.uri)
     val pictures = remember(media, items) {
         val byUri = items.associateBy { it.uri }
         MediaPictures { uri, _, size -> byUri[uri]?.let { media.thumbnail(it, size) } }

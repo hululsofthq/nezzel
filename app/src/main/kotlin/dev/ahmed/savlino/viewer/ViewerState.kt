@@ -54,6 +54,14 @@ fun rememberViewerConfirm(): () -> Unit {
 /** The tapped item's page; an item that is gone opens the first one. */
 fun viewerStart(items: List<ViewerItem>, uri: Uri): Int = items.indexOfFirst { it.uri == uri }.coerceAtLeast(0)
 
+/** The viewer's start page for [uri]: fixed the first time [items] lists it, unchanged by later reloads of the list. */
+@androidx.compose.runtime.Composable
+fun rememberViewerStart(items: List<ViewerItem>, uri: Uri): Int {
+    val fixed = androidx.compose.runtime.remember(uri) { intArrayOf(-1) }
+    if (fixed[0] < 0) items.indexOfFirst { it.uri == uri }.takeIf { it >= 0 }?.let { fixed[0] = it }
+    return fixed[0].coerceAtLeast(0)
+}
+
 /** Pictures for the grid and the viewer; captures and tests swap in synthetic ones. */
 fun interface MediaPictures {
     suspend fun load(uri: Uri, kind: ThumbnailKind, size: Int): Bitmap?

@@ -51,7 +51,7 @@ import dev.ahmed.savlino.viewer.MediaViewer
 import dev.ahmed.savlino.viewer.ViewerIntents
 import dev.ahmed.savlino.viewer.ViewerItem
 import dev.ahmed.savlino.viewer.rememberMediaThumbnail
-import dev.ahmed.savlino.viewer.viewerStart
+import dev.ahmed.savlino.viewer.rememberViewerStart
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -279,7 +279,8 @@ private fun CollectionDetail(model: CollectionsModel, collection: StatusCollecti
         }
     }
     val shown = viewing
-    if (shown != null && pages.isNotEmpty()) MediaViewer(pages, viewerStart(pages, android.net.Uri.parse(shown)), language, onClose = { viewing = null },
+    val start = if (shown != null) rememberViewerStart(pages, android.net.Uri.parse(shown)) else 0
+    if (shown != null && pages.isNotEmpty()) MediaViewer(pages, start, language, onClose = { viewing = null },
         onShare = { launch(ViewerIntents.share(it)) }, onOpenWith = { launch(ViewerIntents.openWith(it)) }) { page ->
         val entry = entries.firstOrNull { it.uri == page.uri } ?: return@MediaViewer
         TextButton({ model.remove(collection.id, entry) }, Modifier.heightIn(min = 48.dp).testTag("collection-remove"),

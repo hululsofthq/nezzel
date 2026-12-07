@@ -78,6 +78,19 @@ class MediaViewerTest {
         assertEquals(items[2], shared.single())
     }
 
+    @Test fun theStartPageStaysPutWhileTheListReloadsWithoutTheOpenedFile() {
+        // Coming back to the app reloads the list; for a moment the opened file (picture 4) is missing from it.
+        var list by mutableStateOf(items)
+        val starts = mutableListOf<Int>()
+        activity.setContent { starts += rememberViewerStart(list, items[3].uri) }
+        compose.waitForIdle()
+        list = items.filterNot { it.uri == items[3].uri }
+        compose.waitForIdle()
+        list = items
+        compose.waitForIdle()
+        assertEquals(listOf(3), starts.distinct())
+    }
+
     @Test fun aFileOtherAppsCannotOpenOffersNoShareOrOpenWith() {
         show(3)
         page(R.string.viewer_image_n, 4).assertIsDisplayed()

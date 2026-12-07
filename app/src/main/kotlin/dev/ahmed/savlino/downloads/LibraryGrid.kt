@@ -41,7 +41,7 @@ import dev.ahmed.savlino.ui.theme.Space
 import dev.ahmed.savlino.viewer.MediaViewer
 import dev.ahmed.savlino.viewer.ViewerItem
 import dev.ahmed.savlino.viewer.rememberMediaThumbnail
-import dev.ahmed.savlino.viewer.viewerStart
+import dev.ahmed.savlino.viewer.rememberViewerStart
 
 /** One line of the grid: up to three square tiles. Audio is a tile too (its cover, or a music note), so the grid stays one look. */
 internal data class GridLine(val items: List<SavedMedia>) { val key get() = "grid-${items.first().uri}" }
@@ -143,10 +143,11 @@ internal fun LibraryViewer(filtered: List<SavedMedia>, all: List<SavedMedia>, ur
                            onShare: (SavedMedia) -> Unit, onOpenWith: (SavedMedia) -> Unit) {
     val pages = remember(filtered) { viewerItems(filtered) }
     val library = remember(all) { all.mapTo(HashSet()) { it.uri } }
-    // Coming back to the app reloads the library; until the opened file is listed again its index is unknown, and a 0
-    // taken then would turn the page back to the first file. Work it out again once the file shows.
+    // Coming back to the app reloads the library, and for a moment the opened file can be missing from it. The start
+    // page is taken once, the first time the file is listed, and never moves again: a changing start turns the viewer
+    // back (to the first file, then to the tapped one), losing the page the person had swiped to.
     val target = remember(uri) { android.net.Uri.parse(uri) }
-    val start = remember(target, pages.any { it.uri == target }) { viewerStart(pages, target) }
+    val start = rememberViewerStart(pages, target)
     // Every file in view was deleted or filtered away: nothing left to show.
     if (pages.isEmpty()) LaunchedEffect(Unit) { onClose() }
     fun find(page: ViewerItem) = filtered.firstOrNull { it.uri == page.uri }
