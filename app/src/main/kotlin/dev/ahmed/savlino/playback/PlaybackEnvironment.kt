@@ -13,12 +13,17 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import dev.ahmed.savlino.downloads.SavedMediaRepository
 import dev.ahmed.savlino.jobs.NezzelApplication
+import dev.ahmed.savlino.playback.playlists.PlaylistStore
+import dev.ahmed.savlino.storage.OldDownloads
+import dev.ahmed.savlino.storage.SaveDestinations
 import dev.ahmed.savlino.usage.UsageEvents
 import dev.ahmed.savlino.viewer.ViewerItem
 import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 
 /**
  * Every file is local, so a seek plays again after a quarter second of read-ahead instead of Media3's one second
@@ -93,6 +98,14 @@ class PlaybackEnvironment(
         while (failedOpens.size > 200) failedOpens.remove(failedOpens.first())
     }
     internal val queue by lazy { PlaybackQueue(this) }
+    internal val playlists by lazy {
+        val app = this.context
+        val library = SavedMediaRepository(app.contentResolver, app.packageName, SaveDestinations(app), OldDownloads(app))
+        PlaylistStore(File(app.noBackupFilesDir, "playlists.json"),
+            observeLibrary = { library.observe().map { it.getOrDefault(emptyList()) } },
+            readLibrary = library::query,
+            now = now)
+    }
     internal var audioService: AudioPlaybackService? = null
     internal var legacyConnection: SessionAudioConnection? = null
     internal var videoOwner: PlaybackCoordinator? = null
