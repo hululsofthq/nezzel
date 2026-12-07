@@ -2,6 +2,7 @@ package dev.ahmed.savlino.usage
 
 import android.content.SharedPreferences
 import dev.ahmed.savlino.report.InboxClient
+import dev.ahmed.savlino.report.PostResult
 import dev.ahmed.savlino.report.Report
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -32,7 +33,7 @@ interface UsageEvents {
 class Usage(
     private val prefs: SharedPreferences,
     private val enabled: () -> Boolean,
-    private val post: suspend (path: String, json: String) -> Boolean,
+    private val post: suspend (path: String, json: String) -> PostResult,
     private val scope: CoroutineScope,
     private val appVersion: String,
     private val versionCode: Int,
@@ -84,9 +85,13 @@ class Usage(
         scope.launch {
             sends.withLock {
                 if (!on(started)) return@withLock
-                if (slotLeft() && post(InboxClient.REPORT, json)) {
-                    synchronized(lock) { if (on(started)) takeSlot() }
-                } else queue(json, started)
+                if (!slotLeft()) {
+                    queue(json, started)
+                } else when (post(InboxClient.REPORT, json)) {
+                    PostResult.SENT -> synchronized(lock) { if (on(started)) takeSlot() }
+                    PostResult.REFUSED -> Unit
+                    PostResult.TRY_LATER -> queue(json, started)
+                }
             }
         }
     }
@@ -96,7 +101,8 @@ class Usage(
         val report = Report.failure(link, code, appVersion, engineVersion, sdk, stage)
         if (report.link == null || report.code == null) return
         val json = report.json()
-        scope.launch { sends.withLock { if (!post(InboxClient.REPORT, json)) keepConsented(json) } }
+        // Refused is kept too: the person asked for it, and a server-side rule fix (0.6.0-rc4, 2026-12-07) can still let it in.
+        scope.launch { sends.withLock { if (post(InboxClient.REPORT, json) != PostResult.SENT) keepConsented(json) } }
     }
 
     /** Offline: the tapped report waits for the daily send, and survives the switch being off (the person asked for it). */
@@ -116,19 +122,27 @@ class Usage(
     fun hasConsented(): Boolean = synchronized(lock) { consented().isNotEmpty() }
 
     /** Only the tapped reports (the one-shot job used while every other switch is off). */
-    suspend fun sendConsentedOnly() { sends.withLock { sendConsented(0) } }
+    /** True when one should be tried again soon (network or server trouble); a refused one waits for the daily send. */
+    suspend fun sendConsentedOnly(): Boolean = sends.withLock { sendConsented(0).third }
 
-    /** Sends tapped reports first; the first failed POST keeps the rest. Not the daily failure slots, but each POST counts toward [MAX_POSTS]. */
-    private suspend fun sendConsented(already: Int): Pair<Int, Boolean> {
+    /**
+     * Sends tapped reports first; a try-later POST keeps the rest. A refused one stays (until [MAX_AGE_MS]) but no longer
+     * holds up the rest or asks for a quick retry. Not the daily failure slots, but each POST counts toward [MAX_POSTS].
+     * Returns the posts so far, whether the run may go on, and whether a quick retry is due.
+     */
+    private suspend fun sendConsented(already: Int): Triple<Int, Boolean, Boolean> {
         var posts = already
         for ((at, json) in synchronized(lock) { consented() }) {
             if (now() - at !in 0..MAX_AGE_MS) { dropConsented(at, json); continue }
-            if (posts >= MAX_POSTS) return posts to true
+            if (posts >= MAX_POSTS) return Triple(posts, true, false)
             posts++
-            if (!post(InboxClient.REPORT, json)) return posts to false
-            dropConsented(at, json)
+            when (post(InboxClient.REPORT, json)) {
+                PostResult.SENT -> dropConsented(at, json)
+                PostResult.REFUSED -> Unit
+                PostResult.TRY_LATER -> return Triple(posts, false, true)
+            }
         }
-        return posts to true
+        return Triple(posts, true, false)
     }
 
     private fun dropConsented(at: Long, json: String) {
@@ -173,7 +187,7 @@ class Usage(
             val payload = payload(synchronized(lock) { counters() })
             if (!on(started)) return@withLock
             posts++
-            if (!post(InboxClient.USAGE, payload.second)) return@withLock
+            if (post(InboxClient.USAGE, payload.second) == PostResult.TRY_LATER) return@withLock
             synchronized(lock) {
                 if (!on(started)) return@withLock
                 val edit = prefs.edit()
@@ -193,14 +207,17 @@ class Usage(
                 return@let
             }
             posts++
-            if (!post(InboxClient.REPORT, report.json())) return@withLock
+            if (post(InboxClient.REPORT, report.json()) == PostResult.TRY_LATER) return@withLock
             synchronized(lock) { if (on(started)) dropCrash() }
         }
         for (json in queued()) {
             if (posts >= MAX_POSTS || !on(started) || !slotLeft()) break
             posts++
-            if (!post(InboxClient.REPORT, json)) break
-            synchronized(lock) { if (on(started)) { unqueue(json); takeSlot() } }
+            when (post(InboxClient.REPORT, json)) {
+                PostResult.SENT -> synchronized(lock) { if (on(started)) { unqueue(json); takeSlot() } }
+                PostResult.REFUSED -> synchronized(lock) { if (on(started)) unqueue(json) }
+                PostResult.TRY_LATER -> break
+            }
         }
     }
 

@@ -564,7 +564,7 @@ class DownloadWorkerTest {
     private fun actualUsage(posts: MutableList<Pair<String, String>>, on: Boolean = true,
         now: () -> Long = System::currentTimeMillis) = dev.ahmed.savlino.usage.Usage(
         app.getSharedPreferences("coordinator-counts", Context.MODE_PRIVATE).apply { edit().clear().commit() }, { on },
-        { path, json -> posts += path to json; true }, CoroutineScope(Dispatchers.Unconfined), "0.5.1", 800, 35,
+        { path, json -> posts += path to json; dev.ahmed.savlino.report.PostResult.SENT }, CoroutineScope(Dispatchers.Unconfined), "0.5.1", 800, 35,
         { emptyList() }, object : dev.ahmed.savlino.usage.Usage.Crashes {
             override fun pending(): String? = null
             override fun delete() = Unit

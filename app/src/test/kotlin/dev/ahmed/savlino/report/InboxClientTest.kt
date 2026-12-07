@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33], application = android.app.Application::class)
 class InboxClientTest {
     private val report = Report.failure("https://example.com/watch?v=1", "Failed", "0.5.0", null, 35)
-    private fun send(code: Int, location: String? = null, failure: java.io.IOException? = null): Pair<Boolean, List<Request>> {
+    private fun send(code: Int, location: String? = null, failure: java.io.IOException? = null): Pair<PostResult, List<Request>> {
         val requests = mutableListOf<Request>()
         val client = OkHttpClient.Builder().followRedirects(false).addInterceptor { chain ->
             requests += chain.request()
@@ -27,8 +27,8 @@ class InboxClientTest {
     }
 
     @Test fun postsTheReportJsonOnceToTheInbox() {
-        val (sent, requests) = send(204)
-        assertTrue(sent)
+        val (result, requests) = send(204)
+        assertEquals(PostResult.SENT, result)
         val request = requests.single()
         assertEquals("POST", request.method)
         assertEquals("https://nezzel.hululsoft.mr/api/report", request.url.toString())
@@ -38,9 +38,14 @@ class InboxClientTest {
     }
 
     @Test fun anythingButNoContentIsAFailureWithoutRetryOrRedirect() {
-        listOf(200, 400, 413, 429, 500).forEach { code -> send(code).let { (sent, requests) -> assertFalse(sent); assertEquals(1, requests.size) } }
-        send(302, "https://example.com/elsewhere").let { (sent, requests) -> assertFalse(sent); assertEquals(1, requests.size) }
-        send(0, failure = java.io.IOException()).let { (sent, requests) -> assertFalse(sent); assertEquals(1, requests.size) }
+        listOf(400, 404, 413, 415, 422).forEach { code ->
+            send(code).let { (result, requests) -> assertEquals("HTTP $code", PostResult.REFUSED, result); assertEquals(1, requests.size) }
+        }
+        listOf(200, 408, 429, 500, 503).forEach { code ->
+            send(code).let { (result, requests) -> assertEquals("HTTP $code", PostResult.TRY_LATER, result); assertEquals(1, requests.size) }
+        }
+        send(302, "https://example.com/elsewhere").let { (result, requests) -> assertEquals(PostResult.TRY_LATER, result); assertEquals(1, requests.size) }
+        send(0, failure = java.io.IOException()).let { (result, requests) -> assertEquals(PostResult.TRY_LATER, result); assertEquals(1, requests.size) }
     }
 
     @Test fun onlyKnownInboxPathsArePosted() {
