@@ -29,11 +29,12 @@ internal fun positionLine(page: Int, total: Int, timeMillis: Long?, language: St
     val place = dev.ahmed.savlino.locale.NezzelFormat.isolate(
         "${dev.ahmed.savlino.locale.NezzelFormat.count(page + 1, language)} / ${dev.ahmed.savlino.locale.NezzelFormat.count(total, language)}")
     if (timeMillis == null) return place
-    return "$place · ${dev.ahmed.savlino.locale.NezzelFormat.isolate(viewerTime(timeMillis, language))}"
+    // First-strong, not LTR: Arabic "3:42 م" keeps its own order (the م after the time, read right to left).
+    return "$place · ${dev.ahmed.savlino.locale.NezzelFormat.firstStrong(viewerTime(timeMillis, language))}"
 }
 
 private val viewerTimes = java.util.concurrent.ConcurrentHashMap<String, android.icu.text.DateFormat>()
-private fun viewerTime(millis: Long, language: String): String =
+internal fun viewerTime(millis: Long, language: String): String =
     viewerTimes.getOrPut("$language/${android.icu.util.TimeZone.getDefault().id}") {
         android.icu.text.DateFormat.getInstanceForSkeleton("jmm",
             android.icu.util.ULocale.forLanguageTag(dev.ahmed.savlino.locale.NezzelFormat.numericTag(language)))
@@ -43,7 +44,7 @@ private fun viewerTime(millis: Long, language: String): String =
 @androidx.compose.runtime.Composable
 fun rememberViewerConfirm(): () -> Unit {
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
-    return { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm) }
+    return androidx.compose.runtime.remember(haptics) { { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.Confirm) } }
 }
 
 /** The tapped item's page; an item that is gone opens the first one. */

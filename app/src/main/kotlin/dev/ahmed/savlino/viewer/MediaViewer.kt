@@ -87,7 +87,11 @@ fun MediaViewer(items: List<ViewerItem>, start: Int, language: String, onClose: 
     val lastPage = remember { intArrayOf(start) }
     val latestPageClosed by rememberUpdatedState(onPageClosed)
     val latestOnClose by rememberUpdatedState(onClose)
-    val closed: () -> Unit = remember { { latestPageClosed(lastPage[0]); latestOnClose() } }
+    // Once: Close, Back and a pull stay live during the host's fade-out, and a second tap there must not report again.
+    val closed: () -> Unit = remember {
+        var fired = false
+        { if (!fired) { fired = true; latestPageClosed(lastPage[0]); latestOnClose() } }
+    }
     // Tests and captures without the app host draw the viewer where it is composed.
     if (host == null) { if (items.isNotEmpty()) ViewerScreen(items, start, language, closed, onShare, onOpenWith, actions, lastPage); return }
     // These three share one restore slot and are handed back in order: all of them before any return, or a restore
@@ -297,8 +301,9 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
             AnimatedVisibility(controls.shown, Modifier.align(Alignment.TopCenter),
                 enter = fadeIn(easeOut(reduced)), exit = fadeOut(easeOut(reduced))) {
                 // The shade rides on the sheet with the controls it sits behind and fades with them near the end.
-                Column(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().then(if (controls.shown) Modifier else Modifier.clearAndSetSemantics {})
+                // Hidden from TalkBack as a whole while it fades out, the position line included.
+                Column(Modifier.fillMaxWidth().then(if (controls.shown) Modifier else Modifier.clearAndSetSemantics {})) {
+                Row(Modifier.fillMaxWidth()
                     .graphicsLayer { alpha = MiniPlayerLayout.content(host?.progress ?: 0f) }.fadesWithSheet(host).fadesWhilePulled(host)
                     .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = .6f), Color.Transparent)))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -350,9 +355,13 @@ private fun ViewerScreen(items: List<ViewerItem>, start: Int, language: String, 
 /** Its own composable, so a pull or fade that recomposes the screen skips it: the same inputs draw the same line. */
 @Composable
 private fun PositionLine(page: Int, total: Int, timeMillis: Long?, language: String, host: ViewerHostState?, modifier: Modifier) {
+    // TalkBack hears only the time: the page itself already says "Image 12 of 300", never the "/" and "·".
+    val spoken = timeMillis?.let { viewerTime(it, language) }
     androidx.compose.foundation.text.BasicText(positionLine(page, total, timeMillis, language),
-        modifier.testTag(POSITION_TAG).graphicsLayer { alpha = MiniPlayerLayout.content(host?.progress ?: 0f) }
-            .fadesWithSheet(host).fadesWhilePulled(host), style = POSITION_STYLE, maxLines = 1)
+        modifier.padding(horizontal = Space.l).testTag(POSITION_TAG).semantics { spoken?.let { contentDescription = it } }
+            .graphicsLayer { alpha = MiniPlayerLayout.content(host?.progress ?: 0f) }
+            .fadesWithSheet(host).fadesWhilePulled(host), style = POSITION_STYLE, maxLines = 1,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
 }
 internal val TOP_BAR = 56.dp
 private val POSITION_STYLE = androidx.compose.ui.text.TextStyle(color = Color.White.copy(alpha = .85f), fontSize = 12.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,

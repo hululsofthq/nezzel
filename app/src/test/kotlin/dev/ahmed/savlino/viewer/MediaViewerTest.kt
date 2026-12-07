@@ -224,4 +224,36 @@ class MediaViewerTest {
         compose.waitForIdle()
         page(R.string.viewer_image_n, 3).assertIsDisplayed()
     }
+
+    @Test fun theArabicTimeKeepsItsOwnOrderBesideThePosition() {
+        val line = positionLine(11, 300, 1_709_653_320_000L, "ar")
+        // First-strong isolate: "3:42 م" runs right to left inside an Arabic line, the place stays left to right.
+        assertTrue(line, line.startsWith("\u206612 / 300\u2069 · \u2068"))
+        assertTrue(line, line.endsWith("\u2069"))
+        assertTrue(positionLine(0, 5, 1_709_653_320_000L, "en").contains(" · \u2068"))
+    }
+
+    @Test fun closingTwiceDuringTheFadeReportsThePageOnce() {
+        activity.setContent {
+            NezzelTheme(ThemePref.Light, false) {
+                ViewerHost {
+                    CompositionLocalProvider(LocalMediaPictures provides pictures, LocalPlaybackEnvironment provides playback) {
+                        if (open) MediaViewer(items, 2, "en", { open = false }, onPageClosed = { closedAt += it }, onShare = {}, onOpenWith = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription(activity.getString(R.string.viewer_close)).performClick()
+        compose.mainClock.advanceTimeByFrame()
+        // Close and Back stay live while the page fades out.
+        compose.runOnUiThread { activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onAllNodesWithContentDescription(activity.getString(R.string.viewer_close)).fetchSemanticsNodes().firstOrNull()?.let {
+            compose.onAllNodesWithContentDescription(activity.getString(R.string.viewer_close)).onFirst().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        }
+        compose.mainClock.autoAdvance = true
+        compose.mainClock.advanceTimeBy(1_000); compose.waitForIdle()
+        assertEquals(listOf(2), closedAt)
+    }
 }

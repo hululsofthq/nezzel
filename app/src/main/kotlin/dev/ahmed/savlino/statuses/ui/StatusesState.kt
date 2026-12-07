@@ -126,6 +126,8 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     private var duplicateGroups by mutableStateOf<List<List<Uri>>>(emptyList())
     private var duplicatesJob: Job? = null
     private var duplicatesFor: List<Any?>? = null
+    /** The list the running pass works on: a rescan with the same files lets it finish instead of starting over. */
+    private var duplicatesRunning: List<Any?>? = null
     private var hideDoneState by mutableStateOf(false)
     /** Hides what is done: opened in the viewer or saved. */
     var hideDone: Boolean get() = hideDoneState
@@ -233,11 +235,14 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
         val onlyNew = newOnly
         val type = filter.takeIf { showFilters } ?: StatusFilter.ALL
         val stacks = stacks
+        // New counts the copies that are new themselves, as the account card does: a saved cover never hides a new copy.
+        val newUris = if (stacks.isEmpty()) emptySet() else markedItems.filter { it.isNew }.mapTo(HashSet()) { it.uri }
         var all = 0; var photos = 0; var videos = 0; var new = 0
         for (item in accountItems) {
             if (hide && item.done) continue
             val weight = stacks[item.uri]?.size ?: 1
-            if (item.isNew && (type == StatusFilter.ALL || item.isVideo == (type == StatusFilter.VIDEOS))) new += weight
+            val newHere = stacks[item.uri]?.count { it in newUris } ?: (if (item.isNew) 1 else 0)
+            if (type == StatusFilter.ALL || item.isVideo == (type == StatusFilter.VIDEOS)) new += newHere
             if (onlyNew && !item.isNew) continue
             all += weight
             if (item.isVideo) videos += weight else photos += weight
@@ -271,7 +276,6 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     var reveal by mutableStateOf<Uri?>(null)
     /** What Select all picks and Save N copies: shown, not saved, not already on its way. */
     private val selectable by derivedStateOf { visible.filter { !it.saved && it.uri !in pending } }
-    private val selectableUris by derivedStateOf { selectable.mapTo(HashSet()) { it.uri } }
     /** New statuses that Select new would pick, so the count and the button agree under a filter. */
     val newCount by derivedStateOf { selectable.count { it.isNew } }
     val canSelect get() = !showAccountList && selectable.isNotEmpty()
@@ -360,14 +364,19 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
      */
     private fun findDuplicates() {
         val finder = duplicates ?: return
-        val items = ready?.items.orEmpty()
+        // Only a real list: an empty one from lost access would also empty the fingerprint cache.
+        val items = ready?.items ?: return
         val key = items.map { Triple(it.uri, it.sizeBytes, it.lastModifiedMillis) }
-        if (key == duplicatesFor) return
+        if (key == duplicatesFor || (key == duplicatesRunning && duplicatesJob?.isActive == true)) return
         duplicatesJob?.cancel()
+        duplicatesRunning = key
         duplicatesJob = scope.launch {
-            val found = try { finder.groups(items) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { return@launch }
-            duplicateGroups = found.filter { it.size > 1 }
-            duplicatesFor = key
+            val found = try { finder.groups(items) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+            // A failure drops the old stacks too: they may hold files that changed since.
+            duplicateGroups = found?.filter { it.size > 1 }.orEmpty()
+            duplicatesFor = key.takeIf { found != null }
+            // Copies that just went under a cover leave the selection, so the bar and Save N agree.
+            keepSelectionShown()
         }
     }
 
@@ -402,20 +411,6 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     fun selectNew() {
         selecting = true
         selection = selectable.filter { it.isNew }.mapTo(HashSet()) { it.uri }
-    }
-
-    /** Section select-all: every status in [items] that can still be picked; with all of them picked, it clears them. */
-    fun toggleSection(items: List<StatusItem>) {
-        val pickable = sectionPickable(items)
-        if (pickable.isEmpty()) return
-        selecting = true
-        selection = if (pickable.all { it in selection }) selection - pickable else selection + pickable
-    }
-    fun sectionSelected(items: List<StatusItem>) = sectionPickable(items).let { it.isNotEmpty() && it.all { uri -> uri in selection } }
-    fun sectionCanSelect(items: List<StatusItem>) = sectionPickable(items).isNotEmpty()
-    private fun sectionPickable(items: List<StatusItem>): Set<android.net.Uri> {
-        val shown = selectableUris
-        return items.mapNotNullTo(HashSet()) { it.uri.takeIf { uri -> uri in shown } }
     }
 
     private var loadedAt = Long.MIN_VALUE
@@ -478,7 +473,8 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
      */
     private suspend fun withKept(loaded: StatusAccess): StatusAccess {
         val archive = archive ?: return loaded
-        if (loaded !is StatusAccess.Ready || !withContext(kotlinx.coroutines.Dispatchers.IO) { archive.on }) return loaded
+        // The switch is a preference already in memory: read here, so an archive that is off costs the scan no thread hop.
+        if (loaded !is StatusAccess.Ready || !archive.on) return loaded
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             try { archive.copy(loaded.items) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { }
         }
@@ -542,6 +538,7 @@ class StatusesState(private val library: StatusLibrary?, private val scope: Coro
     fun closeAccount() {
         account = null
         exitSelect()
+        stopFacts()
     }
 
     fun enterSelect() { selecting = true }

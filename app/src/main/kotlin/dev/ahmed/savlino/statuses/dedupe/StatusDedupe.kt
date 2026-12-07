@@ -60,10 +60,13 @@ class FingerprintCache(private val file: File) {
     @Synchronized fun retainAndSave(live: Set<String>) {
         load()
         map.keys.retainAll(live)
+        // Written aside and renamed over, so a kill mid-write never leaves half a cache.
         runCatching {
-            file.writeText(map.entries.joinToString("\n") { (k, v) ->
+            val temp = File(file.parentFile, file.name + ".tmp")
+            temp.writeText(map.entries.joinToString("\n") { (k, v) ->
                 "$k\t${v?.hash ?: "-"}\t${v?.durationMs ?: ""}\t${v?.headHash ?: ""}\t${if (v?.isVideo == true) "v" else "i"}"
             })
+            if (!temp.renameTo(file)) { temp.delete() }
         }
     }
 }
@@ -74,13 +77,14 @@ class FingerprintCache(private val file: File) {
  */
 class StatusDedupe(private val context: Context, private val cache: FingerprintCache) {
 
-    suspend fun group(items: List<StatusRef>): List<DuplicateGroup> {
+    /** [apart]: fingerprints with different keys never group (each account stacks only its own copies). */
+    suspend fun group(items: List<StatusRef>, apart: (String) -> Any? = { null }): List<DuplicateGroup> {
         val fingerprints = coroutineScope {
             val gate = Semaphore(CONCURRENCY)
             items.map { ref -> async(Dispatchers.IO) { gate.withPermit { fingerprint(ref) } } }.map { it.await() }
         }
         withContext(Dispatchers.IO) { cache.retainAndSave(items.map { keyOf(it).encode() }.toSet()) }
-        return DuplicateGrouping.group(fingerprints.filterNotNull())
+        return fingerprints.filterNotNull().groupBy { apart(it.id) }.values.flatMap { DuplicateGrouping.group(it) }
     }
 
     private fun keyOf(r: StatusRef) = FingerprintKey(r.id, r.sizeBytes, r.lastModifiedMillis)

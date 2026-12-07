@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import dev.ahmed.savlino.viewer.LocalViewerGo
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -236,10 +237,16 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
     val barState = rememberTopAppBarState()
     val bar = TopAppBarDefaults.enterAlwaysScrollBehavior(barState, canScroll = { !state.selecting },
         snapAnimationSpec = if (reduced) snap<Float>() else spring<Float>(stiffness = Spring.StiffnessMediumLow))
-    LaunchedEffect(opened, state.selecting) { barState.heightOffset = 0f }
     val dock = LocalDockPadding.current
     // Lists run on under the floating tabs (padded to end above them); Save N takes that place in select mode.
     val underTabs = !state.selecting && (state.access as? StatusAccess.Ready)?.items?.isNotEmpty() == true
+    LaunchedEffect(opened, state.selecting) { barState.heightOffset = 0f }
+    // Nothing left to scroll (no grid, or choices that leave nothing) must not strand the bar folded away. Read in the
+    // effect, not the body: a tab switch recomposes nothing here.
+    LaunchedEffect(state, barState) {
+        snapshotFlow { (state.access as? StatusAccess.Ready)?.items.isNullOrEmpty() || state.filteredEmpty }
+            .collect { if (it) barState.heightOffset = 0f }
+    }
     Scaffold(
         modifier = if (underTabs) Modifier.underDock(dock) else Modifier,
         topBar = {
@@ -287,7 +294,7 @@ fun StatusesScreen(library: StatusLibrary?, language: String, state: StatusesSta
                     if (access.items.isEmpty()) EmptyStatuses(access.apps)
                     else pages.SharedAxisContent(AccountDepth, Modifier.fillMaxSize(), Joined.Top) { page ->
                         // Decided by the page, not live state, so a leaving page never turns into the next one.
-                        if (page == null && access.sources.size > 1) AccountList(state, access, media, language, accountsScroll, bottom)
+                        if (page == null && access.sources.size > 1) AccountList(state, access, media, language, accountsScroll, bottom) { barState.heightOffset = 0f }
                         else StatusGrid(state, media, language, heldWhileLeaving(state.visible), bottom) { barState.heightOffset = 0f }
                     }
                 }
@@ -538,7 +545,7 @@ private fun BoxScope.TimePill(grid: LazyGridState, entries: List<GridEntry>, lea
         Text(sectionLabel(shown.time, language) + stringResource(R.string.separator) + count,
             Modifier.shadow(2.dp, shape).background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = .94f), shape)
                 .padding(horizontal = Space.m, vertical = 6.dp),
-            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -553,6 +560,10 @@ private fun FilterRows(state: StatusesState, language: String) {
         val counts = state.counts
         if (state.showFilters || state.showHideDone || state.showNew) Row(Modifier.bleedGutter().horizontalScroll(rememberScrollState()).padding(horizontal = Space.gutter),
             horizontalArrangement = Arrangement.spacedBy(Space.s), verticalAlignment = Alignment.CenterVertically) {
+            // New first: what changed since the last visit is the reason to open the tab, so it never scrolls out of reach.
+            if (state.showNew) Chip(state.newOnly, stringResource(R.string.statuses_new), check = true, count = NezzelFormat.count(counts.new, language),
+                dot = true) { state.newOnly = !state.newOnly }
+            if (state.showNew && state.showFilters) VerticalDivider(Modifier.height(24.dp))
             if (state.showFilters) StatusFilter.entries.forEach { filter ->
                 Chip(state.filter == filter, stringResource(when (filter) {
                     StatusFilter.ALL -> R.string.statuses_filter_all
@@ -565,10 +576,7 @@ private fun FilterRows(state: StatusesState, language: String) {
                 }, language)) { state.filter = filter }
             }
             // Toggles, not more filters: set apart, and ticked while on.
-            if (state.showFilters && (state.showHideDone || state.showNew)) VerticalDivider(Modifier.height(24.dp))
-            // New carries the tiles' new dot, so the chip explains the mark.
-            if (state.showNew) Chip(state.newOnly, stringResource(R.string.statuses_new), check = true, count = NezzelFormat.count(counts.new, language),
-                dot = true) { state.newOnly = !state.newOnly }
+            if (state.showFilters && state.showHideDone) VerticalDivider(Modifier.height(24.dp))
             if (state.showHideDone) Chip(state.hideDone, stringResource(R.string.statuses_hide_done), check = true) { state.hideDone = !state.hideDone }
         }
         AnimatedVisibility(state.showVideoFilters,
@@ -654,7 +662,7 @@ private fun sectionLabel(time: SectionTime, language: String): String = when (ti
     SectionTime.Unknown -> stringResource(R.string.statuses_time_unknown)
 }
 
-/** A section's time and count; in select mode, Select all / Clear for just this section. */
+/** A section's time and count. Select all lives in the bar only: one place for it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SectionHeader(section: StatusSection, statuses: Int, state: StatusesState, language: String, modifier: Modifier) {
@@ -667,26 +675,10 @@ private fun SectionHeader(section: StatusSection, statuses: Int, state: Statuses
             Text(label, style = MaterialTheme.typography.titleSmall)
             Text(count, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (state.selecting && state.sectionCanSelect(section.items)) {
-            val text = stringResource(if (state.sectionSelected(section.items)) R.string.statuses_clear_selection else R.string.statuses_select_all)
-            val description = text + stringResource(R.string.separator) + label
-            // 48dp to touch, but laid out 8dp shorter so select mode never makes the 40dp header taller.
-            TextButton(onClick = { state.toggleSection(section.items) },
-                modifier = Modifier.offset(x = 12.dp).overhang(48.dp - HEADER_HEIGHT).minimumInteractiveComponentSize()
-                    .semantics { contentDescription = description }) { Text(text) }
-        }
     }
 }
 
 private val HEADER_HEIGHT = 40.dp
-
-/** Reports [extra] less height than measured (centred): the touch area reaches past the row without growing it. */
-private fun Modifier.overhang(extra: Dp) = layout { measurable, constraints ->
-    val cut = extra.roundToPx()
-    val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
-    val height = (placeable.height - cut).coerceAtLeast(0)
-    layout(placeable.width, height) { placeable.place(0, (height - placeable.height) / 2) }
-}
 
 /** Where the statuses new since the last visit end. */
 @Composable
@@ -794,8 +786,8 @@ private fun AppIcon(packageName: String, media: StatusMedia, size: Dp) {
 /** The tab's first screen with several accounts: one open section each (icon, counts, newest few statuses); space alone separates them. */
 @Composable
 private fun AccountList(state: StatusesState, access: StatusAccess.Ready, media: StatusMedia, language: String, scroll: LazyListState,
-                        dock: PaddingValues?) {
-    ScrollOnTabReselect { scroll.scrollToItem(0) }
+                        dock: PaddingValues?, onTop: () -> Unit) {
+    ScrollOnTabReselect { onTop(); scroll.scrollToItem(0) }
     LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = Space.l +
         (dock?.calculateBottomPadding() ?: 0.dp))) {
         items(state.accounts, key = { "${it.source.packageName}/${it.source.accountIndex}" }, contentType = { "account" }) { summary ->
@@ -930,10 +922,16 @@ private fun SelectAction(state: StatusesState) {
     if (state.canSelect) TextButton(onClick = if (selectNew) state::selectNew else state::enterSelect, modifier = Modifier.heightIn(min = 48.dp)) {
         Text(stringResource(if (selectNew) R.string.statuses_select_new else R.string.statuses_select))
     }
+    // Choices that leave nothing hide Select for a moment: its place stays, so Sort doesn't jump to the edge and back.
+    else if (state.filteredEmpty) TextButton(onClick = {}, enabled = false, modifier = Modifier.heightIn(min = 48.dp)
+        .graphicsLayer { alpha = 0f }.clearAndSetSemantics { }) { Text(stringResource(R.string.statuses_select)) }
 }
 
 @Composable
 private fun Chip(selected: Boolean, label: String, check: Boolean = false, count: String? = null, dot: Boolean = false, onClick: () -> Unit) {
+    // A chosen chip off the end of the scrolling row (large text, Arabic) comes into view.
+    val bring = remember { androidx.compose.foundation.relocation.BringIntoViewRequester() }
+    LaunchedEffect(selected) { if (selected) bring.bringIntoView() }
     FilterChip(selected, onClick, label = {
         // One line at any text size: the row scrolls instead of a chip wrapping. The count is its own text, so digits
         // never mix into the word's direction.
@@ -943,7 +941,7 @@ private fun Chip(selected: Boolean, label: String, check: Boolean = false, count
         }
     },
         leadingIcon = if (check && selected) { { Icon(Icons.Default.Check, null, Modifier.size(FilterChipDefaults.IconSize)) } }
-            else if (dot) { { Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary)) } } else null, modifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 40.dp), shape = CircleShape,
+            else if (dot) { { Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.tertiary)) } } else null, modifier = Modifier.bringIntoViewRequester(bring).minimumInteractiveComponentSize().heightIn(min = 40.dp), shape = CircleShape,
         colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
             selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer))
 }
@@ -1102,7 +1100,7 @@ private fun SelectionBar(state: StatusesState, language: String, onAddToCollecti
             IconButton(onClick = state::exitSelect, modifier = Modifier.size(48.dp)) { Icon(Icons.Default.Close, stringResource(R.string.saved_selection_close)) }
             Text(pluralStringResource(R.plurals.statuses_selected, count, NezzelFormat.count(count, language)),
                 Modifier.weight(1f).padding(vertical = Space.s).semantics { heading(); liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             // Select all covers what is shown here: this account and filter, not saved yet.
             if (state.allSelected) TextButton(onClick = state::clearSelection, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(stringResource(R.string.statuses_clear_selection))
