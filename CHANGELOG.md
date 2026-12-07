@@ -4,6 +4,26 @@ Notable changes are recorded here in Keep a Changelog style, newest first.
 Earlier entries were reconstructed from tags, commit history and recorded build notes.
 Version entries describe existing builds, not public APK availability.
 
+## [0.6.0] - 2026-12-07
+
+### Added
+
+- Statuses: time blocks, a New filter, video length and sound filters, and sorting by newest, longest or biggest.
+- Statuses: the same status posted several times shows once, with a ×N mark.
+- Statuses: your own named collections.
+- Statuses: an optional archive (off by default) that keeps statuses 1, 3 or 7 days after WhatsApp removes them, within a space limit you choose.
+- Viewer: position and time under the top bar.
+- Adult sites are not downloaded; a short message explains it.
+
+### Changed
+
+- Statuses: sharper thumbnails, more tiles on screen, and a time label while scrolling.
+- In-app updates download from the Nezzel site first, then GitHub, with the same checks.
+
+### Fixed
+
+- The viewer no longer turns back to the first file when you return to the app.
+
 ## [0.5.10] - 2026-12-05
 
 ### Added
