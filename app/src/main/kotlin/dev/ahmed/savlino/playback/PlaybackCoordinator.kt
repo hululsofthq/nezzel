@@ -29,16 +29,21 @@ interface AudioConnection {
 internal class SessionAudioConnection(private val environment: PlaybackEnvironment) : AudioConnection {
     private var pending: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    private var requestedOpen: String? = null
     private var generation = 0
     override var onStopped: () -> Unit = {}
     override var openId: String = ""
     override fun open(item: ViewerItem, onPlayer: (Player) -> Unit, onFailure: () -> Unit) {
         close()
+        environment.audioService?.releaseQueueForViewer()
+        environment.legacyConnection = this
         // The previous service's terminal state belongs to its old open, even while this connection is pending.
         environment.audioState.value = PlaybackState.Idle
         val expected = ++generation
+        val request = openId
         val future = MediaController.Builder(environment.context, SessionToken(environment.context,
             ComponentName(environment.context, AudioPlaybackService::class.java)))
+            .setConnectionHints(Bundle().apply { putBoolean(PlaybackControllerPolicy.VIEWER, true) })
             .setListener(object : MediaController.Listener {
                 override fun onDisconnected(controller: MediaController) { if (generation == expected) { this@SessionAudioConnection.controller = null; onStopped() } }
             }).buildAsync()
@@ -48,11 +53,12 @@ internal class SessionAudioConnection(private val environment: PlaybackEnvironme
             try {
                 val connected = future.get()
                 controller = connected; pending = null
+                requestedOpen = request
                 connected.setMediaItem(MediaItem.Builder().setMediaId(UUID.randomUUID().toString()).setUri(item.uri).setMimeType(item.mimeType)
                     .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(item.uri).build())
                     .setMediaMetadata(MediaMetadata.Builder().setExtras(Bundle().apply {
                         putBoolean(PlaybackSession.SAVED, item.resumePolicy == ResumePolicy.SAVED)
-                        putString(PlaybackSession.OPEN_ID, openId)
+                        putString(PlaybackSession.OPEN_ID, request)
                     }).build()).build())
                 onPlayer(connected)
                 connected.prepare()
@@ -61,10 +67,12 @@ internal class SessionAudioConnection(private val environment: PlaybackEnvironme
     }
     override fun close() {
         generation++
-        controller?.let { it.stop(); it.release() }; controller = null
+        if (environment.legacyConnection === this) environment.legacyConnection = null
+        requestedOpen?.let { environment.audioService?.closeLegacy(it) }; requestedOpen = null
+        controller?.release(); controller = null
         pending?.let(MediaController::releaseFuture); pending = null
-        environment.stopAudio?.invoke()
     }
+    internal fun replacedByQueue() { close(); onStopped() }
 }
 
 /** Retained by the viewer; owns one video tracker OR a service controller, never both. */
@@ -81,6 +89,7 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
     val firstFrame = MutableStateFlow(false)
     private var tracker: PlaybackSession? = null
     private var videoLoad: Job? = null
+    private var handoff: Deferred<QueueResult>? = null
     private var observe: Job? = null
     private var generation = 0
     private var wantsPlay = false
@@ -135,6 +144,8 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
         val expected = generation
         try {
             ContentPlaybackSource.requireContent(next.uri)
+            environment.queue.pauseForVideo()
+            environment.videoOwner = this
             environment.releaseStopped()
             val session = PlaybackSession(environment.playerFactory.create(environment.context, false), environment,
                 failed = { failureCounted = true }, openId = { openId })
@@ -142,7 +153,8 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
             observe = environment.scope.launch { session.state.collect { state.value = it; resumedAt.value = session.resumedAt } }
             videoLoad = environment.scope.launch {
                 session.open(next)
-                if (!closed && generation == expected && state.value !is PlaybackState.Failed) session.player.playWhenReady = wantsPlay && visible
+                if (!closed && generation == expected && state.value !is PlaybackState.Failed)
+                    session.player.playWhenReady = handoff == null && wantsPlay && visible
             }
         } catch (error: Exception) { fail(error) }
     }
@@ -150,11 +162,13 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
         if (closed || !visible) return
         val current = item ?: return
         wantsPlay = true
+        if (handoff != null) return
         if (current.isVideo && !current.isAudio && tracker == null) {
             environment.usage.count(UsageKeys.PLAYER_OPEN_VIDEO)
             openVideo(current)
             return
         }
+        if (tracker != null) environment.queue.pauseForVideo()
         if (current.isAudio && !audioOpened) {
             audioOpened = true
             if (!audioCounted) { audioCounted = true; environment.usage.count(UsageKeys.PLAYER_OPEN_AUDIO) }
@@ -169,6 +183,39 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
         } else player.value?.play()
     }
     fun pause() { wantsPlay = false; player.value?.pause(); tracker?.checkpoint() }
+
+    suspend fun listenToCurrentVideo(): QueueResult = withContext(Dispatchers.Main.immediate) {
+        val current = item ?: return@withContext QueueResult.EMPTY
+        val video = tracker?.player ?: return@withContext QueueResult.STALE_ENTRY
+        if (closed || !visible || handoff != null) return@withContext QueueResult.STALE_ENTRY
+        if (!current.isVideo || current.isAudio || current.resumePolicy != ResumePolicy.SAVED || !validQueueUri(current.uri))
+            return@withContext QueueResult.INVALID_SOURCE
+        video.pause()
+        val position = video.currentPosition.coerceAtLeast(0)
+        val speed = video.playbackParameters.speed
+        val expected = generation
+        val attempt = async(start = CoroutineStart.LAZY) {
+            environment.queue.listen(current, position, speed, play = { wantsPlay }) { !closed && generation == expected }
+        }
+        handoff = attempt
+        try {
+            val result = attempt.await()
+            if (handoff === attempt && result == QueueResult.OK) {
+                handoff = null
+                wantsPlay = false
+                releaseItem()
+            }
+            result
+        } catch (cancelled: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (closed || generation != expected) QueueResult.STALE_ENTRY else throw cancelled
+        } finally {
+            if (handoff === attempt) {
+                handoff = null
+                if (!closed && generation == expected && visible) video.playWhenReady = wantsPlay
+            }
+        }
+    }
     /** Continue only after a natural audio end, through the viewer's own order, with no wrap or skipped media. */
     internal fun advanceAudio(items: List<ViewerItem>): ViewerItem? {
         val current = item ?: return null
@@ -183,7 +230,11 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
     fun startOver() { resumeDismissed = true; resumedAt.value = 0; tracker?.clear(); seek(0) }
     fun foreground(foreground: Boolean) {
         visible = foreground
-        if (item?.isAudio != true) player.value?.playWhenReady = wantsPlay && foreground && state.value !is PlaybackState.Failed
+        if (item?.isAudio != true) {
+            val play = handoff == null && wantsPlay && foreground && state.value !is PlaybackState.Failed
+            if (play && tracker != null) environment.queue.pauseForVideo()
+            player.value?.playWhenReady = play
+        }
     }
     fun retry() {
         val current = item ?: return
@@ -209,6 +260,8 @@ class PlaybackCoordinator internal constructor(private val environment: Playback
     }
     private fun releaseItem() {
         generation++; videoLoad?.cancel(); videoLoad = null; observe?.cancel(); observe = null
+        handoff?.cancel(); handoff = null
+        if (environment.videoOwner === this) environment.videoOwner = null
         tracker?.player?.removeListener(videoIntentListener); firstFrame.value = false
         // The UI stops following the player before stop() delivers its events.
         player.value?.removeListener(audioListener); player.value = null

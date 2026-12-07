@@ -15,20 +15,45 @@ internal class RecordingPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
     /** Runs inside stop(), where ExoPlayer delivers its stop events synchronously. */
     var onStop: () -> Unit = {}
     var prepared = 0
+    var readyOnPrepare = true
+    var tracksFor: (MediaItem) -> Tracks = { Tracks.EMPTY }
     private var position = 0L
     private var value = State.Builder().setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
         .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
     override fun getState() = value.buildUpon().setContentPositionMs { position }.build()
     private fun update(next: State): ListenableFuture<*> { value = next; return Futures.immediateVoidFuture() }
     override fun handleSetMediaItems(items: List<MediaItem>, startIndex: Int, startPositionMs: Long): ListenableFuture<*> { position = startPositionMs.coerceAtLeast(0); return update(value.buildUpon()
-        .setPlaylist(items.map { MediaItemData.Builder(it.mediaId).setMediaItem(it).setDurationUs(100_000_000).setIsSeekable(true).build() })
+        .setPlaylist(items.map(::data))
         .setCurrentMediaItemIndex(if (startIndex < 0) 0 else startIndex).setContentPositionMs(position).build()) }
-    override fun handlePrepare(): ListenableFuture<*> { touch(); prepared++; return update(value.buildUpon().setPlaybackState(Player.STATE_READY).build()) }
+    private fun data(item: MediaItem) = MediaItemData.Builder(item.mediaId).setMediaItem(item)
+        .setDurationUs(100_000_000).setIsSeekable(true).setTracks(tracksFor(item)).build()
+    private fun items() = (0 until mediaItemCount).map(::getMediaItemAt).toMutableList()
+    private fun edit(items: List<MediaItem>) = update(value.buildUpon().setPlaylist(items.map(::data))
+        .setCurrentMediaItemIndex(items.indexOfFirst { it.mediaId == currentMediaItem?.mediaId }
+            .takeIf { it >= 0 } ?: currentMediaItemIndex.coerceAtMost(items.lastIndex).coerceAtLeast(0)).build())
+    override fun handleAddMediaItems(index: Int, mediaItems: List<MediaItem>): ListenableFuture<*> =
+        edit(items().apply { addAll(index, mediaItems) })
+    override fun handleMoveMediaItems(fromIndex: Int, toIndex: Int, newIndex: Int): ListenableFuture<*> =
+        edit(items().apply { add(newIndex, removeAt(fromIndex)) })
+    override fun handleReplaceMediaItems(fromIndex: Int, toIndex: Int, mediaItems: List<MediaItem>): ListenableFuture<*> =
+        edit(items().apply { subList(fromIndex, toIndex).clear(); addAll(fromIndex, mediaItems) })
+    override fun handleRemoveMediaItems(fromIndex: Int, toIndex: Int): ListenableFuture<*> {
+        if (currentMediaItemIndex in fromIndex until toIndex) position = 0
+        return edit(items().apply { subList(fromIndex, toIndex).clear() })
+    }
+    override fun handlePrepare(): ListenableFuture<*> {
+        touch(); prepared++
+        return update(value.buildUpon().setPlaybackState(if (readyOnPrepare) Player.STATE_READY else Player.STATE_BUFFERING)
+            .setPlayerError(null).build())
+    }
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> = touch().update(value.buildUpon().setPlayWhenReady(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build())
     override fun handleSetRepeatMode(repeatMode: Int): ListenableFuture<*> = update(value.buildUpon().setRepeatMode(repeatMode).build())
+    override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> =
+        update(value.buildUpon().setPlaybackParameters(playbackParameters).build())
     @Suppress("OVERRIDE_DEPRECATION")
     override fun handleSetVolume(volume: Float): ListenableFuture<*> = update(value.buildUpon().setVolume(volume).build())
-    override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> { touch(); position = positionMs.coerceAtLeast(0); return update(value.buildUpon().setContentPositionMs(position).build()) }
+    override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> { touch(); position = positionMs.coerceAtLeast(0); return update(value.buildUpon()
+        .setCurrentMediaItemIndex(mediaItemIndex.coerceAtLeast(0)).setContentPositionMs(position).build()) }
     override fun handleStop(): ListenableFuture<*> = touch().also { onStop() }.update(value.buildUpon().setPlaybackState(Player.STATE_IDLE).setPlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST).build())
     override fun handleRelease(): ListenableFuture<*> { released = true; releases++; return Futures.immediateVoidFuture() }
     private fun touch() = also { if (released) afterRelease++ }
@@ -36,6 +61,13 @@ internal class RecordingPlayer : SimpleBasePlayer(Looper.getMainLooper()) {
     override fun handleSetVideoOutput(videoOutput: Any): ListenableFuture<*> { touch(); return Futures.immediateVoidFuture() }
     override fun handleClearVideoOutput(videoOutput: Any?): ListenableFuture<*> { touch(); surfaceCleared = true; return Futures.immediateVoidFuture() }
     fun at(position: Long) { this.position = position }
+    fun ready() { value = value.buildUpon().setPlaybackState(Player.STATE_READY).build(); invalidateState() }
+    fun transition() {
+        position = 0
+        value = value.buildUpon().setCurrentMediaItemIndex(currentMediaItemIndex + 1)
+            .setPositionDiscontinuity(Player.DISCONTINUITY_REASON_AUTO_TRANSITION, 0).build()
+        invalidateState()
+    }
     /** The video renderer drew its first picture on the surface. */
     fun renderFirstFrame() {
         value = value.buildUpon().setNewlyRenderedFirstFrame(true).build(); invalidateState()

@@ -10,6 +10,8 @@
     <string name="playback_channel">تشغيل الصوت</string>
     <string name="playback_audio">صوت</string>
     <string name="playback_stop">إيقاف</string>
+    <string name="playback_previous">السابق</string>
+    <string name="playback_next">التالي</string>
     <string name="playback_back_10">الرجوع 10 ثوانٍ</string>
     <string name="playback_forward_10">التقدّم 10 ثوانٍ</string>
 </resources>

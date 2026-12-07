@@ -41,7 +41,14 @@ open class PlaybackControllerPolicy(private val packageName: String, private val
         const val BACK = "dev.ahmed.savlino.playback.BACK"
         const val FORWARD = "dev.ahmed.savlino.playback.FORWARD"
         const val STOP = "dev.ahmed.savlino.playback.STOP"
+        internal const val VIEWER = "dev.ahmed.savlino.playback.VIEWER"
         val TRANSPORT = listOf(BACK, FORWARD, STOP).map { SessionCommand(it, Bundle.EMPTY) }
+        internal val QUEUE_SESSION_COMMANDS = SessionCommands.Builder().add(SessionCommand(STOP, Bundle.EMPTY)).build()
+        internal fun queueTransportCommands(): Player.Commands = Player.Commands.Builder().addAll(
+            Player.COMMAND_PLAY_PAUSE, Player.COMMAND_STOP, Player.COMMAND_GET_METADATA,
+            Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM, Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_NEXT).build()
         fun transportCommands(): Player.Commands = Player.Commands.Builder().addAll(
             Player.COMMAND_PLAY_PAUSE, Player.COMMAND_SEEK_BACK, Player.COMMAND_SEEK_FORWARD, Player.COMMAND_STOP).build()
     }

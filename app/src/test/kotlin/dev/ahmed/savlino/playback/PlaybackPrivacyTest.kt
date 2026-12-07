@@ -19,6 +19,29 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class PlaybackPrivacyTest {
     private fun controller(pkg: String, uid: Int) = MediaSession.ControllerInfo.createTestOnlyControllerInfo(pkg, uid, 0, 0, 0, false, android.os.Bundle.EMPTY, true)
+    @Test fun aLiveQueueGrantsTransportWithoutExposingThePlaylistToExternalControllers() = queueTest {
+        val serviceController = org.robolectric.Robolectric.buildService(TestAudioService::class.java).create()
+        val service = serviceController.get()
+        try {
+            service.testEnvironment.foreground.value = true
+            service.recording.tracksFor = { audioTracks() }
+            val queue = service.activateQueue()!!
+            queue.playAll(listOf(savedAudio(1), savedAudio(2)))
+            val session = service.playbackSession!!
+            val callback = service.sessionCallback!!
+            val external = controller("other.player", 10001)
+            val commands = callback.onConnect(session, external).availablePlayerCommands
+            assertTrue(commands.contains(androidx.media3.common.Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+            assertTrue(commands.contains(androidx.media3.common.Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM))
+            assertFalse(commands.contains(androidx.media3.common.Player.COMMAND_GET_TIMELINE))
+            val other = MediaItem.fromUri("content://other/file")
+            assertTrue(runCatching { callback.onSetMediaItems(session, external, listOf(other), 0, 123).get() }.isFailure)
+            assertTrue(runCatching { callback.onAddMediaItems(session, external, listOf(other)).get() }.isFailure)
+            assertEquals(listOf(savedAudio(1).uri, savedAudio(2).uri), queue.state.value.entries.map { it.uri })
+        } finally {
+            serviceController.destroy()
+        }
+    }
     @Test fun acceptsAllControllersButReplacementRequiresPackageAndUid() {
         val context = RuntimeEnvironment.getApplication()
         val player = RecordingPlayer()

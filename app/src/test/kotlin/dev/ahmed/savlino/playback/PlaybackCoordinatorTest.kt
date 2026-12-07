@@ -17,6 +17,74 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PlaybackCoordinatorTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun closingDuringPreparationCancelsTheHandoffBeforeLateReadiness() = queueTest {
+        val video = RecordingPlayer()
+        val service = RecordingPlayer().apply { readyOnPrepare = false; tracksFor = { audioTracks() } }
+        val env = videoEnvironment(video, service)
+        val viewer = PlaybackCoordinator(env, NoAudioConnection)
+        env.queue.addToQueue(savedAudio(2))
+        viewer.settle(item(1).copy(resumePolicy = ResumePolicy.SAVED), initiallyTapped = true)
+        testScheduler.runCurrent()
+
+        val pending = async { viewer.listenToCurrentVideo() }
+        testScheduler.runCurrent()
+        assertEquals(1, service.prepared)
+        viewer.close()
+        assertEquals(QueueResult.STALE_ENTRY, pending.await())
+        service.ready()
+        assertFalse(service.isPlaying)
+        assertEquals(listOf(savedAudio(2).uri), env.queue.state.value.entries.map { it.uri })
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun listenHandsOffAtTheLivePositionAndKeepsUpcomingItemsAfterClose() = queueTest {
+        val video = RecordingPlayer()
+        val service = RecordingPlayer().apply { tracksFor = { audioTracks() } }
+        val env = videoEnvironment(video, service)
+        val viewer = PlaybackCoordinator(env, NoAudioConnection)
+        env.queue.addToQueue(savedAudio(2))
+        viewer.settle(item(1).copy(resumePolicy = ResumePolicy.SAVED), initiallyTapped = true)
+        testScheduler.runCurrent()
+        video.at(27_125)
+        service.tracksFor = {
+            assertFalse(video.isPlaying)
+            audioTracks()
+        }
+
+        assertEquals(QueueResult.OK, viewer.listenToCurrentVideo())
+        assertEquals(27_125L, service.currentPosition)
+        assertEquals(listOf(item(1).uri, savedAudio(2).uri), env.queue.state.value.entries.map { it.uri })
+        viewer.close()
+        assertFalse(video.isPlaying)
+        assertTrue(service.isPlaying)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun failedListenReturnsToTheSameVideoAndKeepsTheQueue() = queueTest {
+        val video = RecordingPlayer()
+        val service = RecordingPlayer()
+        val env = videoEnvironment(video, service)
+        val viewer = PlaybackCoordinator(env, NoAudioConnection)
+        env.queue.addToQueue(savedAudio(2))
+        viewer.settle(item(1).copy(resumePolicy = ResumePolicy.SAVED), initiallyTapped = true)
+        testScheduler.runCurrent()
+        video.at(27_125)
+
+        assertEquals(QueueResult.NO_AUDIO, viewer.listenToCurrentVideo())
+        assertEquals(27_125L, video.currentPosition)
+        assertTrue(video.isPlaying)
+        assertFalse(service.isPlaying)
+        assertEquals(listOf(savedAudio(2).uri), env.queue.state.value.entries.map { it.uri })
+        viewer.close()
+    }
+
+    private fun videoEnvironment(video: RecordingPlayer, service: RecordingPlayer): PlaybackEnvironment {
+        val env = PlaybackEnvironment(RuntimeEnvironment.getApplication(), PlayerFactory { _, _ -> video }, sizeOf = { null })
+        env.foreground.value = true
+        env.queue.attach(service) { env.queue.detach(); service.stop() }
+        return env
+    }
     private fun item(id: Int, audio: Boolean = false) = ViewerItem(Uri.parse("content://test/items/$id"), !audio,
         if (audio) "audio/mpeg" else "video/mp4", isAudio = audio)
 

@@ -18,7 +18,7 @@ import java.time.Duration
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AudioPlaybackServiceTest {
-    private val controller = Robolectric.buildService(TestAudioService::class.java).create()
+    private val controller by lazy { Robolectric.buildService(TestAudioService::class.java).create() }
     private val service get() = controller.get()
     @After fun cleanup() { controller.destroy() }
     @Test fun recentsDismissalReleasesEvenWhilePlaying() {
@@ -27,6 +27,23 @@ class AudioPlaybackServiceTest {
         service.onTaskRemoved(Intent())
         assertTrue(service.recording.released)
         assertTrue(shadowOf(service).isStoppedBySelf)
+    }
+    @Test fun recentsKeepsPlayingQueueAndSavesItsPositionWhenPaused() = queueTest {
+        service.testEnvironment.foreground.value = true
+        val queue = service.activateQueue()!!
+        service.recording.tracksFor = { audioTracks() }
+        service.addSession(service.playbackSession!!)
+        assertEquals(QueueResult.OK, queue.playAll(listOf(savedAudio(1), savedAudio(2))))
+        shadowOf(Looper.getMainLooper()).idle()
+        service.onTaskRemoved(Intent())
+        assertTrue(service.playbackSession!!.player.isPlaying)
+        service.recording.at(14_000)
+        service.playbackSession!!.player.pause()
+        shadowOf(Looper.getMainLooper()).idle()
+        service.onTaskRemoved(Intent())
+        assertTrue(service.recording.released)
+        assertEquals(14_000L, queue.state.value.positionMs)
+        assertEquals(listOf(savedAudio(1).uri, savedAudio(2).uri), queue.state.value.entries.map { it.uri })
     }
     @Test fun backgroundPauseTimeoutReleasesNotificationAndPlayer() {
         playing(); service.playbackSession!!.player.pause()
@@ -154,7 +171,8 @@ class AudioPlaybackServiceTest {
 class TestAudioService : AudioPlaybackService() {
     internal val recording = RecordingPlayer()
     internal val counts = mutableListOf<String>()
-    override fun createEnvironment() = PlaybackEnvironment(this, PlayerFactory { _, _ -> recording }, usage = object : dev.ahmed.savlino.usage.UsageEvents {
+    internal val testEnvironment by lazy { PlaybackEnvironment(this, PlayerFactory { _, _ -> recording }, usage = object : dev.ahmed.savlino.usage.UsageEvents {
         override fun count(key: String) { counts += key }
-    }, sizeOf = { 10L })
+    }, sizeOf = { 10L }) }
+    override fun createEnvironment() = testEnvironment
 }
