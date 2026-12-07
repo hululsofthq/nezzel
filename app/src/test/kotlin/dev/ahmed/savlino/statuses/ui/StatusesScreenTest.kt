@@ -354,7 +354,7 @@ class StatusesScreenTest {
     @Test fun visibleSelectThenSelectAllSavesEveryUnsavedStatusShown() {
         val library = FakeStatusLibrary(ready())
         show(library)
-        compose.onNode(hasText(s(R.string.statuses_select)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNode(hasContentDescription(s(R.string.statuses_select)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
         // The bar's Select all; each section header has its own, named after the section.
         compose.onNode(hasText(s(R.string.statuses_select_all)) and !hasContentDescription(s(R.string.statuses_select_all), substring = true))
             .performClick()
@@ -416,11 +416,11 @@ class StatusesScreenTest {
     }
 
     @Config(fontScale = 2f)
-    @Test fun twiceTheTextSizeDropsToTwoColumns() {
+    @Test fun twiceTheTextSizeKeepsThreeColumns() {
         show(FakeStatusLibrary(ready()))
         val first = tiles(R.string.statuses_video).onFirst().fetchSemanticsNode().boundsInRoot
         val width = activity.resources.displayMetrics.widthPixels
-        assertTrue("two columns: each picture is wider than a third", first.width > width / 3f)
+        assertTrue("three columns: columns follow the width, not the text size", first.width < width / 3f)
         compose.onAllNodes(gridSaves(), useUnmergedTree = true).onFirst().assertHeightIsAtLeast(48.dp)
     }
 
@@ -483,7 +483,7 @@ class StatusesScreenTest {
         compose.waitForIdle()
         tiles(R.string.statuses_video).assertCountEquals(2)
         tiles(R.string.statuses_photo).assertCountEquals(1)
-        compose.onNode(hasText(s(R.string.statuses_select_new)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNode(hasContentDescription(s(R.string.statuses_select_new)) and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
         compose.waitForIdle()
         compose.onNodeWithText(activity.resources.getQuantityString(R.plurals.statuses_selected, 3, "3")).assertExists()
     }
